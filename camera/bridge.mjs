@@ -221,6 +221,13 @@ async function discover() {
       onvif.ptz = fixHost(ptz)
       onvif.state = onvif.profile ? 'ptz' : 'sin-ptz'
       console.log(`ONVIF en el puerto ${port}: ${onvif.state === 'ptz' ? 'movimiento disponible' : 'sin perfil'}`)
+      // Al arrancar (o cuando la cámara vuelve), a casa: tras un corte de luz la cámara puede quedar viendo la pared.
+      if (onvif.state === 'ptz' && homeToken()) {
+        gotoPreset(homeToken()).then(
+          () => console.log('cámara en casa'),
+          (e) => console.log(`no pude ir a casa: ${e.message}`),
+        )
+      }
       return
     } catch (e) {
       onvif.error = `${port}: ${e.message}`
@@ -332,6 +339,79 @@ async function removePreset(token) {
     `<RemovePreset xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken>` +
       `<PresetToken>${xml(token)}</PresetToken></RemovePreset>`,
   )
+}
+
+// Casa: la posición preferida. Es una posición guardada más (se llama "Casa"); a ella vuelve el seguimiento,
+// termina la prueba y va la cámara al arrancar el puente.
+const homeToken = () => cfg.raw.track?.home || ''
+
+async function setHome() {
+  const old = (await presets()).filter((p) => p.name === 'Casa')
+  for (const p of old) await removePreset(p.token).catch(() => {})
+  const token = await savePreset('Casa')
+  setTrack({ home: token })
+  return token
+}
+
+// Prueba: pasa una vez por cada posición guardada y empuja hacia cada tope marcado, para ver con tus ojos
+// que los ángulos se ven bien y que la cámara se detiene en los topes. Mover a mano la cancela.
+const test = { running: false, step: '', steps: [], error: '', cancel: false }
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+const SIDE = { left: ['izquierdo', -0.5, 0], right: ['derecho', 0.5, 0], up: ['arriba', 0, 0.5], down: ['abajo', 0, -0.5] }
+
+async function runTest(dwell = 5) {
+  Object.assign(test, { running: true, step: '', steps: [], error: '', cancel: false })
+  tourStop()
+  tracker.pause(10 * 60_000)
+  recorder.hold(true)
+  const note = (label, result) => test.steps.push({ label, result })
+  try {
+    const list = await presets()
+    for (const p of list) {
+      if (test.cancel) break
+      test.step = `Posición "${p.name}"`
+      await gotoPreset(p.token)
+      await sleep(dwell * 1000)
+      note(test.step, 'vista')
+    }
+    const lim = (await limits.status()).limits
+    for (const [k, [name, x, y]] of Object.entries(SIDE)) {
+      if (test.cancel) break
+      if (lim[k] == null) continue
+      test.step = `Tope ${name}`
+      // Se insiste hacia el tope (move() para solo a los 3 s) hasta que el puente no deje seguir.
+      let reached = false
+      for (let i = 0; i < 40 && !test.cancel; i++) {
+        if (!(await move(x, y))) {
+          reached = true
+          break
+        }
+        await sleep(1000)
+      }
+      await stop().catch(() => {})
+      const pos = (await limits.status()).pos[x ? 'x' : 'y']
+      const off = Math.abs(pos - lim[k])
+      note(test.step, reached ? `se detuvo en el tope (a ${off.toFixed(2)} de la marca)` : 'no llegó al tope en 40 s')
+      await sleep(dwell * 1000)
+    }
+    const back = list.find((p) => p.token === homeToken()) ?? list[0]
+    if (back && !test.cancel) {
+      test.step = `Volver a "${back.name}"`
+      await gotoPreset(back.token)
+      note(test.step, 'listo')
+    }
+    if (!list.length && Object.values(lim).every((v) => v == null)) test.error = 'no hay posiciones guardadas ni topes que probar'
+    if (test.cancel) test.error = 'cancelada'
+  } catch (e) {
+    test.error = e.message
+  } finally {
+    await stop().catch(() => {})
+    tracker.pause(30_000)
+    // Unos segundos más: el último giro todavía se ve como movimiento en los cuadros que siguen.
+    setTimeout(() => !test.running && recorder.hold(false), 4000)
+    test.running = false
+    test.step = ''
+  }
 }
 
 // Recorrido: el puente va de una posición a otra él solo, con el navegador cerrado o abierto. Mover a mano lo para.
@@ -503,6 +583,7 @@ const server = http.createServer(async (req, res) => {
       const b = await readJson(req)
       tourStop()
       tracker.pause()
+      test.cancel = true
       if (b.stop) await stop()
       else if (!(await move(b.x, b.y, b.zoom))) return send(res, 200, { ok: true, limit: true })
       return send(res, 200, { ok: true })
@@ -544,6 +625,30 @@ const server = http.createServer(async (req, res) => {
         }
       }
       return send(res, 200, { on: tour.on, dwell: tour.dwell, at: tour.at, error: tour.error })
+    }
+    if (url.pathname === '/api/home') {
+      if (onvif.state !== 'ptz') return send(res, 409, { error: 'la cámara no ofrece movimiento por ONVIF' })
+      if (req.method === 'POST') {
+        const b = await readJson(req)
+        if (b.set) await setHome()
+        else if (b.go) {
+          if (!homeToken()) return send(res, 400, { error: 'todavía no hay casa: fíjala primero' })
+          tourStop()
+          tracker.pause()
+          await gotoPreset(homeToken())
+        }
+      }
+      return send(res, 200, { home: homeToken() })
+    }
+    if (url.pathname === '/api/limits/test') {
+      if (onvif.state !== 'ptz') return send(res, 409, { error: 'la cámara no ofrece movimiento por ONVIF' })
+      if (req.method === 'POST') {
+        const b = await readJson(req)
+        if (b.cancel) test.cancel = true
+        else if (!test.running) void runTest(Math.max(2, Math.min(30, Number(b.dwell) || 5)))
+      }
+      const { cancel, ...out } = test
+      return send(res, 200, out)
     }
     if (url.pathname === '/api/limits') {
       if (onvif.state !== 'ptz') return send(res, 409, { error: 'la cámara no ofrece movimiento por ONVIF' })

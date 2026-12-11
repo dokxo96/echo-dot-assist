@@ -120,6 +120,7 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
           {status.ptz ? (
             <>
               <Pad bridge={bridge} onError={setError} />
+              <Home bridge={bridge} onError={setError} />
               <Limits bridge={bridge} />
               <Presets bridge={bridge} onError={setError} />
             </>
@@ -286,6 +287,35 @@ function Pad({ bridge, onError }: { bridge: Bridge; onError: (m: string) => void
   )
 }
 
+// Casa: la posición preferida, a la que vuelve el seguimiento, termina la prueba y va al arrancar el puente.
+function Home({ bridge, onError }: { bridge: Bridge; onError: (m: string) => void }) {
+  const [home, setHome] = useState('')
+  const [msg, setMsg] = useState('')
+  useEffect(() => {
+    api<{ home: string }>(bridge, '/api/home').then((r) => setHome(r.home), () => {})
+  }, [bridge])
+  const post = (b: object, ok: string) =>
+    api<{ home: string }>(bridge, '/api/home', b).then(
+      (r) => {
+        setHome(r.home)
+        setMsg(ok)
+        onError('')
+      },
+      (e) => onError(e.message),
+    )
+  return (
+    <div className="row home">
+      <button disabled={!home} onClick={() => void post({ go: true }, '')}>
+        ⌂ Ir a casa
+      </button>
+      <button className="ghost" onClick={() => void post({ set: true }, 'Casa guardada: aquí vuelve sola.')}>
+        Fijar casa aquí
+      </button>
+      {msg && <span className="muted small">{msg}</span>}
+    </div>
+  )
+}
+
 interface LimitsState {
   mode: 'camara' | 'estimada' | 'probar'
   limits: { left: number | null; right: number | null; up: number | null; down: number | null }
@@ -316,7 +346,8 @@ function Limits({ bridge }: { bridge: Bridge }) {
     <details className="limits">
       <summary>Topes de giro</summary>
       <p className="muted small">
-        Gira con las flechas hasta el borde que quieres y toca el lado. Resaltados: los que ya tienen tope.
+        Gira con las flechas hasta el borde que quieres y toca el lado. Resaltados: los que ya tienen tope. La
+        prueba pasa por cada posición guardada y empuja hacia cada tope; mira el video mientras tanto.
         {l.mode === 'estimada' && ' Esta cámara no dice su posición: se calcula por tiempo y se corrige al ir a una posición guardada.'}
       </p>
       <div className="row">
@@ -340,7 +371,55 @@ function Limits({ bridge }: { bridge: Bridge }) {
         )}
       </div>
       {msg && <p className="muted small">{msg}</p>}
+      <TestRun bridge={bridge} />
     </details>
+  )
+}
+
+interface TestState {
+  running: boolean
+  step: string
+  steps: { label: string; result: string }[]
+  error: string
+}
+
+// Prueba de una vez: cada posición guardada y cada tope, para ver la imagen y confirmar que se detiene.
+function TestRun({ bridge }: { bridge: Bridge }) {
+  const [t, setT] = useState<TestState | null>(null)
+  const [error, setError] = useState('')
+  const running = t?.running ?? false
+
+  useEffect(() => {
+    const get = () => api<TestState>(bridge, '/api/limits/test').then(setT, (e) => setError(e.message))
+    void get()
+    if (!running) return
+    const id = setInterval(get, 1000)
+    return () => clearInterval(id)
+  }, [bridge, running])
+
+  const post = (b: object) => api<TestState>(bridge, '/api/limits/test', b).then(setT, (e) => setError(e.message))
+
+  return (
+    <div className="test">
+      {running ? (
+        <button className="ghost" onClick={() => void post({ cancel: true })}>
+          Cancelar prueba
+        </button>
+      ) : (
+        <button onClick={() => void post({})}>Probar posiciones y topes</button>
+      )}
+      {running && <p className="rec on">● {t?.step || 'Empezando…'}</p>}
+      {t && t.steps.length > 0 && (
+        <ol className="small">
+          {t.steps.map((s, i) => (
+            <li key={i}>
+              {s.label}: <span className={s.result.startsWith('no ') ? 'error' : 'muted'}>{s.result}</span>
+            </li>
+          ))}
+        </ol>
+      )}
+      {(t?.error || error) && <p className="error">{t?.error || error}</p>}
+    </div>
   )
 }
 
@@ -551,6 +630,7 @@ function Tracking({ bridge }: { bridge: Bridge }) {
 
 interface Rec {
   enabled: boolean
+  held?: boolean
   motion: boolean
   clips: number
   uploaded: number
@@ -588,7 +668,7 @@ function Recording({ bridge }: { bridge: Bridge }) {
         <input type="checkbox" role="switch" checked={rec.enabled} onChange={() => void toggle()} />
       </label>
       {rec.enabled && (
-        <p className={rec.motion ? 'rec on' : 'rec'}>{rec.motion ? '● Grabando: hay movimiento' : 'Vigilando…'}</p>
+        <p className={rec.motion ? 'rec on' : 'rec'}>{rec.held ? 'En pausa durante la prueba de topes' : rec.motion ? '● Grabando: hay movimiento' : 'Vigilando…'}</p>
       )}
       <p className="muted small">
         {rec.uploaded} clips subidos{rec.pending ? ` · ${rec.pending} por subir` : ''}

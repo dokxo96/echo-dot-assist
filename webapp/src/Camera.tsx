@@ -464,6 +464,7 @@ function Clips({ bridge }: { bridge: Bridge }) {
   const [clips, setClips] = useState<Clip[] | null>(null)
   const [playing, setPlaying] = useState<Clip | null>(null)
   const [error, setError] = useState('')
+  const [tick, setTick] = useState(0)
 
   const loadDays = () =>
     api<{ days: string[] }>(bridge, '/api/clips').then(
@@ -471,6 +472,7 @@ function Clips({ bridge }: { bridge: Bridge }) {
         setDays(r.days)
         setError('')
         setDay((d) => d || r.days[0] || '')
+        setTick((t) => t + 1)
       },
       (e) => setError(e.message),
     )
@@ -484,13 +486,17 @@ function Clips({ bridge }: { bridge: Bridge }) {
     if (!day) return
     let gone = false
     api<{ clips: Clip[] }>(bridge, `/api/clips/${day}`).then(
-      (r) => !gone && setClips(r.clips),
+      (r) => {
+        if (gone) return
+        setClips(r.clips)
+        setError('')
+      },
       (e) => !gone && setError(e.message),
     )
     return () => {
       gone = true
     }
-  }, [bridge, day])
+  }, [bridge, day, tick])
 
   const hours = new Map<string, Clip[]>()
   for (const c of clips ?? []) {

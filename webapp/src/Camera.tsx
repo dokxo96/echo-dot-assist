@@ -345,12 +345,14 @@ function Live({ bridge, ptz }: { bridge: Bridge; ptz: boolean }) {
   const swipeStop = useRef(0)
   const [turning, setTurning] = useState('')
   const turn = (dx: number, dy: number, w: number) => {
-    const len = Math.hypot(dx, dy)
-    const ms = Math.min(2500, Math.max(300, (len / w) * 2500))
-    const x = Math.round((-dx / len) * 60) / 100
-    const y = Math.round((dy / len) * 60) / 100
+    const ms = Math.min(3000, Math.max(300, (Math.max(Math.abs(dx), Math.abs(dy)) / w) * 3000))
+    // Un solo eje, el dominante, a la velocidad de las flechas: con pan y tilt a la vez la CAM720 hace solo el
+    // tilt, y como el dedo nunca va recto, un deslizamiento horizontal solo bajaba un poco la cámara.
+    const across = Math.abs(dx) >= Math.abs(dy)
+    const x = across ? (dx < 0 ? 0.5 : -0.5) : 0
+    const y = across ? 0 : dy < 0 ? -0.5 : 0.5
     clearTimeout(swipeStop.current)
-    setTurning(Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'Girando a la derecha' : 'Girando a la izquierda') : dy < 0 ? 'Bajando' : 'Subiendo')
+    setTurning(across ? (dx < 0 ? 'Girando a la derecha' : 'Girando a la izquierda') : dy < 0 ? 'Bajando' : 'Subiendo')
     api<{ limit?: boolean }>(bridge, '/api/ptz', { x, y }).then(
       (r) => r.limit && setTurning('Tope: no gira más hacia allá'),
       (e) => setTurning(e.message),

@@ -19,6 +19,14 @@ const SEG = 2 // segundos por trozo
 const W = 160 // ancho del cuadro de detección
 const FPS = 2
 
+// Hora local de esta máquina, no UTC: la carpeta del día y la hora del clip son las que ve quien vive ahí
+// (en México, UTC daría 6 horas de más y los clips de la noche en el día siguiente).
+function localStamp(ms) {
+  const d = new Date(ms)
+  const p = (n) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`
+}
+
 export function createRecorder(opts, log = console.log) {
   const o = {
     enabled: false,
@@ -141,7 +149,7 @@ export function createRecorder(opts, log = console.log) {
   async function makeClip(from, to) {
     const list = segments().filter((s) => s.t + SEG * 1000 >= from && s.t <= to)
     if (!list.length) return
-    const name = new Date(from).toISOString().replace(/[:]/g, '-').replace(/\.\d+Z$/, '')
+    const name = localStamp(from)
     const txt = join(clipDir, `${name}.txt`)
     const mp4 = join(clipDir, `${name}.mp4`)
     writeFileSync(txt, list.map((s) => `file '${join(segDir, s.f)}'`).join('\n'))

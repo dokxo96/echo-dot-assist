@@ -81,7 +81,8 @@ rclone mkdir drive:Camara && rclone lsd drive:
 }
 ```
 
-Los clips quedan en `Camara/<fecha>/<fecha>T<hora>.mp4` en tu Drive. También se encienden y apagan desde la webapp
+Los clips quedan en `Camara/<fecha>/<fecha>T<hora>.mp4` en tu Drive (hora local de la máquina del puente) y se ven
+en la webapp, tarjeta "Clips grabados", por día y por hora. También se encienden y apagan desde la webapp
 (tarjeta "Grabación por movimiento"). Opciones:
 
 | Campo | Por defecto | Qué es |
@@ -167,3 +168,6 @@ Todo bajo `/api/` pide `Authorization: Bearer <token>` o `?token=<token>`.
 | POST | `/api/presets/remove` | `{"token":"1"}` | |
 | GET/POST | `/api/tour` | `{"on":true,"dwell":20}` | Recorrido entre posiciones |
 | GET/POST | `/api/record` | `{"enabled":true}` | Grabación por movimiento: estado, encender/apagar |
+| GET | `/api/clips` | | Días con clips en la nube, el más reciente primero |
+| GET | `/api/clips/<día>` | | Clips de ese día: `[{name, size, time}]` |
+| GET | `/api/clips/<día>/<clip>.mp4` | | El video (acepta Range, para saltar dentro de él) |

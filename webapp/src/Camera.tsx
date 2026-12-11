@@ -488,10 +488,16 @@ function Live({ bridge, ptz }: { bridge: Bridge; ptz: boolean }) {
       onPointerUp={up}
       onPointerCancel={up}
     >
+      {/* Sin transform: en el iPhone un <video> con un ancestro transformado se ve negro y su pantalla completa
+          nativa se queda colgada (solo se salía bloqueando el teléfono). El zoom agranda la caja y la corre. */}
       <div
         className="video"
         ref={box}
-        style={view.s > 1 ? { transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})` } : undefined}
+        style={
+          view.s > 1
+            ? { left: view.x, top: view.y, width: `${view.s * 100}%`, height: `${view.s * 100}%` }
+            : undefined
+        }
       />
       <div className="osd top" aria-live="polite">
         <span className={`lamp${rec?.motion && !rec.held ? ' hot' : ''}`} aria-hidden="true" />

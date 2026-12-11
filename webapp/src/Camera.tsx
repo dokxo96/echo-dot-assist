@@ -1,6 +1,6 @@
 // La cámara IP, a través del puente local (camera/bridge.mjs): video de go2rtc (WebRTC o MSE) y movimiento por
 // ONVIF. No pasa por Home Assistant: funciona aunque todavía no lo tengas.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type PointerEvent as PEvent } from 'react'
 
 const STORE = 'echo-control-camera'
 
@@ -14,6 +14,30 @@ const ICONS: Record<string, string> = {
   clips: 'M4 5h16v14H4zM10 9v6l5-3z',
   photo: 'M4 8h3l2-3h6l2 3h3v11H4zM12 10a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7',
   full: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+  zin: 'M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M15.5 15.5L20 20M10.5 7.5v6M7.5 10.5h6',
+  zout: 'M10.5 4a6.5 6.5 0 1 0 0 13a6.5 6.5 0 1 0 0-13M15.5 15.5L20 20M7.5 10.5h6',
+}
+
+const ZOOM_MAX = 6
+
+interface View {
+  s: number
+  x: number
+  y: number
+}
+
+// Zoom digital del visor: escala y desplaza la imagen en el navegador, la grabación no cambia. Con el origen
+// arriba a la izquierda, escalar por k alrededor del punto (px, py) mueve el desplazamiento a p - (p - t) * k;
+// después se acota para que la imagen siempre cubra el recuadro (sin bordes negros al arrastrar).
+function zoomAt(v: View, k: number, px: number, py: number, w: number, h: number): View {
+  const s = Math.min(ZOOM_MAX, Math.max(1, v.s * k))
+  const r = s / v.s
+  return clampView({ s, x: px - (px - v.x) * r, y: py - (py - v.y) * r }, w, h)
+}
+
+function clampView(v: View, w: number, h: number): View {
+  if (v.s <= 1.001) return { s: 1, x: 0, y: 0 }
+  return { s: v.s, x: Math.min(0, Math.max(w - w * v.s, v.x)), y: Math.min(0, Math.max(h - h * v.s, v.y)) }
 }
 
 function Icon({ name }: { name: string }) {
@@ -27,7 +51,6 @@ function Icon({ name }: { name: string }) {
 const PANELS = [
   { id: 'move', label: 'Mover', ptz: true },
   { id: 'presets', label: 'Posiciones', ptz: true },
-  { id: 'limits', label: 'Topes', ptz: true },
   { id: 'track', label: 'Seguir', ptz: true },
   { id: 'rec', label: 'Grabar', ptz: false },
   { id: 'clips', label: 'Clips', ptz: false },
@@ -76,7 +99,11 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
   const [status, setStatus] = useState<Status | null>(null)
   const [error, setError] = useState('')
   // Móvil primero: el video manda y los controles se abren de uno en uno bajo él.
-  const [panel, setPanel] = useState(() => localStorage.getItem('echo-control-camera-panel') ?? '')
+  // "limits" era una pestaña propia: ahora los topes viven dentro de Mover, junto a la cruceta.
+  const [panel, setPanel] = useState(() => {
+    const p = localStorage.getItem('echo-control-camera-panel') ?? ''
+    return p === 'limits' ? 'move' : p
+  })
   useEffect(() => localStorage.setItem('echo-control-camera-panel', panel), [panel])
   const [busy, setBusy] = useState(false)
 
@@ -160,19 +187,20 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
           <section className="card">
             <Pad bridge={bridge} onError={setError} />
             <Home bridge={bridge} onError={setError} />
-            <GoLimits bridge={bridge} onError={setError} />
             {error && <p className="error">{error}</p>}
-          </section>
-        )}
-        {panel === 'limits' && (
-          <section className="card">
-            <h2>Topes de giro</h2>
-            <Limits bridge={bridge} />
+            {/* Plegados bajo la cruceta: para marcar un tope hay que girar hasta él, así las flechas siguen a mano. */}
+            <details className="fold">
+              <summary>Ir al tope</summary>
+              <GoLimits bridge={bridge} onError={setError} />
+            </details>
+            <details className="fold">
+              <summary>Topes de giro</summary>
+              <Limits bridge={bridge} />
+            </details>
           </section>
         )}
         {panel === 'presets' && (
           <section className="card">
-            <h2>Posiciones y recorrido</h2>
             <Presets bridge={bridge} onError={setError} />
             {error && <p className="error">{error}</p>}
           </section>
@@ -270,6 +298,81 @@ function Live({ bridge }: { bridge: Bridge }) {
   }, [bridge])
   const state = !rec?.enabled ? '' : rec.held ? 'En pausa' : rec.motion ? 'Grabando' : 'Vigilando'
 
+  const [view, setView] = useState<View>({ s: 1, x: 0, y: 0 })
+  const viewRef = useRef(view)
+  useEffect(() => {
+    viewRef.current = view
+  }, [view])
+  const touches = useRef(new Map<number, { x: number; y: number }>())
+  const pinch = useRef<{ d: number; mx: number; my: number } | null>(null)
+  const lastTap = useRef(0)
+  const rect = () => box.current!.parentElement!.getBoundingClientRect()
+  const zoomBy = (k: number) => {
+    const r = rect()
+    setView((v) => zoomAt(v, k, r.width / 2, r.height / 2, r.width, r.height))
+  }
+  // Rueda o pellizco del trackpad (llega como rueda con ctrl) en la computadora. No pasivo para que la página no
+  // se desplace mientras tanto.
+  useEffect(() => {
+    const el = box.current?.parentElement
+    if (!el) return
+    const wheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && viewRef.current.s === 1) return
+      e.preventDefault()
+      const r = el.getBoundingClientRect()
+      setView((v) => zoomAt(v, Math.exp(-e.deltaY * (e.ctrlKey ? 0.01 : 0.002)), e.clientX - r.left, e.clientY - r.top, r.width, r.height))
+    }
+    el.addEventListener('wheel', wheel, { passive: false })
+    return () => el.removeEventListener('wheel', wheel)
+  }, [])
+
+  const down = (e: PEvent) => {
+    if ((e.target as HTMLElement).closest('button')) return
+    try {
+      e.currentTarget.setPointerCapture(e.pointerId) // el arrastre sigue aunque el dedo salga del recuadro
+    } catch {}
+    const r = rect()
+    touches.current.set(e.pointerId, { x: e.clientX - r.left, y: e.clientY - r.top })
+    if (touches.current.size === 2) {
+      const [a, b] = [...touches.current.values()]
+      pinch.current = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }
+    } else if (touches.current.size === 1) {
+      // Doble toque: vuelve a 1x, o acerca 2,5x donde tocaste si estaba sin zoom.
+      const now = Date.now()
+      if (now - lastTap.current < 300) {
+        const p = touches.current.get(e.pointerId)!
+        setView((v) => (v.s > 1 ? { s: 1, x: 0, y: 0 } : zoomAt(v, 2.5, p.x, p.y, r.width, r.height)))
+        lastTap.current = 0
+      } else lastTap.current = now
+    }
+  }
+  const moveP = (e: PEvent) => {
+    const prev = touches.current.get(e.pointerId)
+    if (!prev) return
+    const r = rect()
+    const p = { x: e.clientX - r.left, y: e.clientY - r.top }
+    touches.current.set(e.pointerId, p)
+    if (touches.current.size >= 2 && pinch.current) {
+      const [a, b] = [...touches.current.values()]
+      const d = Math.hypot(a.x - b.x, a.y - b.y)
+      const mx = (a.x + b.x) / 2
+      const my = (a.y + b.y) / 2
+      const last = pinch.current
+      pinch.current = { d, mx, my }
+      // Escala alrededor del punto medio y lo sigue si los dedos se desplazan juntos.
+      setView((v) => {
+        const z = zoomAt(v, d / last.d, last.mx, last.my, r.width, r.height)
+        return clampView({ ...z, x: z.x + mx - last.mx, y: z.y + my - last.my }, r.width, r.height)
+      })
+    } else if (touches.current.size === 1 && viewRef.current.s > 1) {
+      setView((v) => clampView({ ...v, x: v.x + p.x - prev.x, y: v.y + p.y - prev.y }, r.width, r.height))
+    }
+  }
+  const up = (e: PEvent) => {
+    touches.current.delete(e.pointerId)
+    if (touches.current.size < 2) pinch.current = null
+  }
+
   useEffect(() => {
     let el: HTMLElement | null = null
     let gone = false
@@ -305,12 +408,36 @@ function Live({ bridge }: { bridge: Bridge }) {
   }
 
   return (
-    <section className="screen" aria-label="Video en vivo">
-      <div className="video" ref={box} />
+    <section
+      className={`screen${view.s > 1 ? ' zoomed' : ''}`}
+      aria-label="Video en vivo"
+      onPointerDown={down}
+      onPointerMove={moveP}
+      onPointerUp={up}
+      onPointerCancel={up}
+    >
+      <div
+        className="video"
+        ref={box}
+        style={view.s > 1 ? { transform: `translate(${view.x}px, ${view.y}px) scale(${view.s})` } : undefined}
+      />
       <div className="osd top" aria-live="polite">
         <span className={`lamp${rec?.motion && !rec.held ? ' hot' : ''}`} aria-hidden="true" />
         <span>{state || 'En vivo'}</span>
         <time>{now.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>
+      </div>
+      <div className="osd zoom" role="group" aria-label="Zoom digital">
+        <button className="icon-btn" onClick={() => zoomBy(1 / 1.5)} disabled={view.s <= 1} aria-label="Alejar" title="Alejar">
+          <Icon name="zout" />
+        </button>
+        {view.s > 1 && (
+          <button className="icon-btn level" onClick={() => setView({ s: 1, x: 0, y: 0 })} aria-label="Volver a 1x" title="Volver a 1x">
+            {view.s.toFixed(1)}x
+          </button>
+        )}
+        <button className="icon-btn" onClick={() => zoomBy(1.5)} disabled={view.s >= ZOOM_MAX} aria-label="Acercar" title="Acercar">
+          <Icon name="zin" />
+        </button>
       </div>
       <div className="osd actions">
         <button className="icon-btn" onClick={photo} aria-label="Guardar foto" title="Guardar foto">
@@ -351,7 +478,9 @@ function Pad({ bridge, onError }: { bridge: Bridge; onError: (m: string) => void
       style={{ gridArea: area }}
       aria-label={label}
       onPointerDown={(e) => {
-        e.currentTarget.setPointerCapture(e.pointerId)
+        try {
+      e.currentTarget.setPointerCapture(e.pointerId) // el arrastre sigue aunque el dedo salga del recuadro
+    } catch {}
         void send({ x, y })
       }}
       onPointerUp={() => void send({ stop: true })}
@@ -414,7 +543,6 @@ function GoLimits({ bridge, onError }: { bridge: Bridge; onError: (m: string) =>
   }
   return (
     <div className="golimits">
-      <h3>Ir al tope</h3>
       <p className="muted small">Con el otro eje centrado entre sus topes.</p>
       <div className="cross" role="group" aria-label="Ir al tope">
         <button style={{ gridArea: 'up' }} disabled={busy} onClick={() => go({ side: 'up' })}>Arriba</button>
@@ -596,6 +724,11 @@ function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => 
     }
   }
 
+  const edit = async (b: object) => {
+    const l = await run(api<Preset[]>(bridge, '/api/presets/edit', b))
+    if (l) setList(l)
+  }
+
   useEffect(() => {
     void refresh()
     const id = setInterval(() => {
@@ -608,29 +741,59 @@ function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => 
   return (
     <div className="presets">
       <h2>Posiciones guardadas</h2>
-      {list.length === 0 && <p className="muted small">Mueve la cámara y guarda la posición con un nombre.</p>}
-      <ul>
-        {list.map((p) => (
-          <li key={p.token}>
+      {list.length === 0 ? (
+        <p className="muted small">Mueve la cámara y guarda la posición con un nombre.</p>
+      ) : (
+        <p className="muted small">El número es el orden del recorrido. Toca un nombre para ir ahí.</p>
+      )}
+      {/* Una lista numerada porque el orden importa: es la secuencia que sigue el recorrido. */}
+      <ol className="poslist">
+        {list.map((p, i) => (
+          <li key={p.token} className={tour?.on && tour.at === p.name ? 'here' : ''}>
+            <span className="n" aria-hidden="true">{i + 1}</span>
             <button
-              className={tour?.on && tour.at === p.name ? 'grow primary' : 'grow'}
+              className="grow name"
               onClick={() => void run(api(bridge, '/api/presets/goto', { token: p.token })).then(refresh)}
             >
               {p.name}
+              {tour?.on && tour.at === p.name && <span className="muted small"> · ahora</span>}
             </button>
             <button
-              className="ghost"
+              className="ghost sq"
+              disabled={i === 0}
+              aria-label={`Subir ${p.name}`}
+              onClick={() => void edit({ token: p.token, move: -1 })}
+            >
+              ↑
+            </button>
+            <button
+              className="ghost sq"
+              disabled={i === list.length - 1}
+              aria-label={`Bajar ${p.name}`}
+              onClick={() => void edit({ token: p.token, move: 1 })}
+            >
+              ↓
+            </button>
+            <button
+              className="ghost sq"
+              aria-label={`Renombrar ${p.name}`}
+              onClick={() => {
+                const n = prompt('Nuevo nombre', p.name)?.trim()
+                if (n && n !== p.name) void edit({ token: p.token, name: n })
+              }}
+            >
+              ✎
+            </button>
+            <button
+              className="ghost sq"
               aria-label={`Borrar ${p.name}`}
-              onClick={() =>
-                confirm(`¿Borrar "${p.name}"?`) &&
-                void run(api(bridge, '/api/presets/remove', { token: p.token })).then(refresh)
-              }
+              onClick={() => confirm(`¿Borrar "${p.name}"?`) && void edit({ token: p.token, remove: true })}
             >
               ✕
             </button>
           </li>
         ))}
-      </ul>
+      </ol>
       <form
         className="row"
         onSubmit={(e) => {
@@ -672,7 +835,7 @@ function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => 
           ? `Recorriendo · ahora en ${tour.at ?? '…'} · sigue aunque cierres la página`
           : list.length < 2
             ? 'Guarda al menos 2 posiciones para el recorrido.'
-            : 'Va de una posición a otra en orden. Mover a mano lo detiene.'}
+            : `Va ${list.map((p) => p.name).join(' → ')} y vuelve a empezar. Mover a mano lo detiene.`}
       </p>
     </div>
   )

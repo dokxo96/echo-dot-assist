@@ -152,7 +152,7 @@ a.button { display: inline-flex; align-items: center; min-height: 44px; padding:
 .icon { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
 
 .dock {
-  position: sticky; bottom: 0; z-index: 2; margin: 0 -16px; display: grid; grid-template-columns: repeat(6, 1fr);
+  position: sticky; bottom: 0; z-index: 2; margin: 0 -16px; display: grid; grid-template-columns: repeat(5, 1fr);
   padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line);
   background: color-mix(in srgb, var(--card) 88%, transparent); backdrop-filter: blur(12px);
 }
@@ -189,3 +189,36 @@ a.button { display: inline-flex; align-items: center; min-height: 44px; padding:
 .camapp > .top button { padding: 8px 14px; font-size: 0.9rem; }
 .cross > span > button { width: 100%; }
 .limits .test { display: flex; flex-direction: column; gap: 8px; margin: 0; border-top: 1px solid var(--line); padding-top: 12px; }
+
+/* Zoom digital: el recuadro se queda fijo y la imagen se escala dentro. Sin zoom deja pasar el desplazamiento
+   vertical de la página; con zoom el dedo arrastra la imagen. */
+.screen { touch-action: pan-y; }
+.screen.zoomed { touch-action: none; cursor: grab; }
+.screen .video { transform-origin: 0 0; will-change: transform; }
+.osd.zoom { left: 10px; bottom: 10px; }
+.osd.zoom .icon-btn:disabled .icon { opacity: 0.35; }
+.icon-btn.level { width: auto; min-width: 44px; padding: 0 10px; border-radius: 999px; font-size: 0.8rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+
+/* Los topes, plegados bajo la cruceta dentro de Mover. */
+.fold { border-top: 1px solid var(--line); padding-top: 4px; }
+.fold > summary {
+  min-height: 44px; display: flex; align-items: center; justify-content: space-between; cursor: pointer;
+  font-weight: 600; list-style: none;
+}
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::after { content: '+'; font-size: 1.3rem; color: var(--muted); }
+.fold[open] > summary::after { content: '−'; }
+.fold[open] > summary { margin-bottom: 8px; }
+.fold .golimits { border-top: 0; padding-top: 0; }
+
+/* Posiciones: lista numerada, el número es el turno en el recorrido. */
+.poslist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.poslist li { display: flex; align-items: center; gap: 4px; }
+.poslist .n {
+  flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
+  font-size: 0.8rem; font-weight: 700; font-variant-numeric: tabular-nums; border: 1px solid var(--line); color: var(--muted);
+}
+.poslist li.here .n { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.poslist .name { text-align: left; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.poslist li.here .name { border-color: var(--accent); }
+.poslist .sq { flex: none; width: 40px; min-width: 40px; padding: 0; }

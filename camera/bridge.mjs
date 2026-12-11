@@ -322,13 +322,15 @@ async function gotoPreset(token) {
   limits.presetReached(token)
 }
 
-async function savePreset(name) {
+async function savePreset(name, overwrite) {
   const t = await post(
     onvif.ptz,
     `<SetPreset xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken>` +
-      `<PresetName>${xml(String(name).slice(0, 40))}</PresetName></SetPreset>`,
+      `<PresetName>${xml(String(name).slice(0, 40))}</PresetName>` +
+      (overwrite ? `<PresetToken>${xml(overwrite)}</PresetToken>` : '') +
+      `</SetPreset>`,
   )
-  const token = tag(t, 'PresetToken')
+  const token = tag(t, 'PresetToken') || overwrite || ''
   limits.presetSaved(token)
   return token
 }
@@ -346,10 +348,29 @@ async function removePreset(token) {
 const homeToken = () => cfg.raw.track?.home || ''
 
 async function setHome() {
-  const old = (await presets()).filter((p) => p.name === 'Casa')
-  for (const p of old) await removePreset(p.token).catch(() => {})
-  const token = await savePreset('Casa')
+  const before = await presets()
+  for (const p of before.filter((p) => p.name === 'Casa')) await removePreset(p.token).catch(() => {})
+  let token = ''
+  try {
+    token = await savePreset('Casa')
+  } catch (e) {
+    // Hay cámaras con pocas posiciones y sin borrar: se sobrescribe la Casa que ya había, por su token.
+    const was = before.find((p) => p.name === 'Casa')
+    if (!was) throw new Error(`la cámara no guardó la posición: ${e.message}`)
+    token = await savePreset('Casa', was.token)
+  }
+  // No todas contestan el token (o lo dan vacío): se busca la nueva en la lista.
+  if (!token) {
+    const after = await presets()
+    token =
+      after.find((p) => p.name === 'Casa')?.token ??
+      after.find((p) => !before.some((b) => b.token === p.token))?.token ??
+      ''
+  }
+  if (!token) throw new Error('la cámara dijo que sí, pero la posición no aparece en su lista')
+  limits.presetSaved(token)
   setTrack({ home: token })
+  console.log(`casa fijada (posición ${token})`)
   return token
 }
 
@@ -763,6 +784,8 @@ const server = http.createServer(async (req, res) => {
     }
     send(res, 404, { error: 'no existe' })
   } catch (e) {
+    // Al log también: la página puede no estar abierta y así se ve qué contestó la cámara.
+    console.error(`${req.method} ${url.pathname}: ${e.message}`)
     send(res, 502, { error: e.message })
   }
 })

@@ -353,6 +353,8 @@ function hls(req, res, url) {
     r.setEncoding('utf8')
     r.on('data', (d) => (text += d))
     r.on('end', () => {
+      // go2rtc responde 200 sin cuerpo cuando no pudo abrir la cámara: eso es un error, no una lista vacía.
+      if (!text.trimStart().startsWith('#EXTM3U')) return send(res, 502, { error: 'go2rtc no pudo abrir la cámara' })
       const tok = (u) => u + (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(cfg.token)
       text = text
         .split('\n')

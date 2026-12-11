@@ -213,7 +213,7 @@ a.button { display: inline-flex; align-items: center; min-height: 44px; padding:
 
 /* Posiciones: lista numerada, el número es el turno en el recorrido. */
 .poslist { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.poslist li { display: flex; align-items: center; gap: 4px; }
+.poslist li, .poslist .posrow { display: flex; align-items: center; gap: 4px; }
 .poslist .n {
   flex: none; width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center;
   font-size: 0.8rem; font-weight: 700; font-variant-numeric: tabular-nums; border: 1px solid var(--line); color: var(--muted);
@@ -222,3 +222,10 @@ a.button { display: inline-flex; align-items: center; min-height: 44px; padding:
 .poslist .name { text-align: left; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .poslist li.here .name { border-color: var(--accent); }
 .poslist .sq { flex: none; width: 40px; min-width: 40px; padding: 0; }
+
+/* Con movimiento, el video recibe los deslizamientos (giran la cámara): la página se desplaza por debajo de él. */
+.screen.swipes { touch-action: none; }
+.osd.turning {
+  top: 50%; left: 50%; transform: translate(-50%, -50%); padding: 8px 14px; border-radius: 999px;
+  background: rgb(0 0 0 / 0.6); font-size: 0.85rem; font-weight: 600; pointer-events: none;
+}

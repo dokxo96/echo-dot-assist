@@ -12,7 +12,8 @@ programas y no debe salir de esta máquina.
 Hace:
 - Video en vivo: WebRTC (menos retraso) o MSE si WebRTC no conecta. Botones de foto y pantalla completa. Zoom
   digital (pellizcar y arrastrar, botones +/−, doble toque para volver a 1x): es solo de la pantalla, la grabación
-  no cambia.
+  no cambia. Sin zoom, deslizar un dedo sobre el video gira la cámara (como arrastrar un mapa: el largo del trazo
+  es cuánto gira).
 - Mover (pan/tilt): mantener apretada una flecha mueve la cámara y soltarla la detiene.
 - Posiciones guardadas: en la propia cámara (presets ONVIF) si los acepta; si no (la CAM720), en el puente como
   `pos:x,y`. La lista y su orden están en config.json "positions": se pueden reordenar, renombrar y borrar.

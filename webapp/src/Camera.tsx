@@ -173,7 +173,7 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
               : 'El go2rtc al que llega el puente no tiene el stream "cam": probablemente es otro go2rtc. Ciérralo y reinicia el puente.'}
           </div>
         )}
-        <Live bridge={bridge} />
+        <Live bridge={bridge} ptz={status.ptz} />
         {!status.ptz && panel === '' && (
           <p className="muted small">
             {status.onvif === 'buscando'
@@ -280,7 +280,7 @@ function BridgeForm(props: {
 
 // <video-stream> es el reproductor de go2rtc: intenta WebRTC y cae a MSE. Se carga del puente, así siempre
 // coincide con la versión de go2rtc que sirve el video.
-function Live({ bridge }: { bridge: Bridge }) {
+function Live({ bridge, ptz }: { bridge: Bridge; ptz: boolean }) {
   const box = useRef<HTMLDivElement>(null)
   const [error, setError] = useState('')
   const [now, setNow] = useState(() => new Date())
@@ -306,6 +306,27 @@ function Live({ bridge }: { bridge: Bridge }) {
   const touches = useRef(new Map<number, { x: number; y: number }>())
   const pinch = useRef<{ d: number; mx: number; my: number } | null>(null)
   const lastTap = useRef(0)
+  // Un deslizamiento con un dedo y sin zoom gira la cámara. Como arrastrar un mapa: deslizar a la izquierda
+  // trae lo que está a la derecha. La dirección sale del trazo y el tiempo de giro de su largo.
+  const swipe = useRef<{ x: number; y: number; multi: boolean } | null>(null)
+  const swipeStop = useRef(0)
+  const [turning, setTurning] = useState('')
+  const turn = (dx: number, dy: number, w: number) => {
+    const len = Math.hypot(dx, dy)
+    const ms = Math.min(2500, Math.max(300, (len / w) * 2500))
+    const x = Math.round((-dx / len) * 60) / 100
+    const y = Math.round((dy / len) * 60) / 100
+    clearTimeout(swipeStop.current)
+    setTurning(Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'Girando a la derecha' : 'Girando a la izquierda') : dy < 0 ? 'Bajando' : 'Subiendo')
+    api<{ limit?: boolean }>(bridge, '/api/ptz', { x, y }).then(
+      (r) => r.limit && setTurning('Tope: no gira más hacia allá'),
+      (e) => setTurning(e.message),
+    )
+    swipeStop.current = window.setTimeout(() => {
+      void api(bridge, '/api/ptz', { stop: true }).catch(() => {})
+      setTurning('')
+    }, ms)
+  }
   const rect = () => box.current!.parentElement!.getBoundingClientRect()
   const zoomBy = (k: number) => {
     const r = rect()
@@ -333,6 +354,8 @@ function Live({ bridge }: { bridge: Bridge }) {
     } catch {}
     const r = rect()
     touches.current.set(e.pointerId, { x: e.clientX - r.left, y: e.clientY - r.top })
+    if (touches.current.size === 1) swipe.current = { x: e.clientX - r.left, y: e.clientY - r.top, multi: false }
+    else if (swipe.current) swipe.current.multi = true
     if (touches.current.size === 2) {
       const [a, b] = [...touches.current.values()]
       pinch.current = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }
@@ -369,6 +392,15 @@ function Live({ bridge }: { bridge: Bridge }) {
     }
   }
   const up = (e: PEvent) => {
+    const r = rect()
+    const p = touches.current.has(e.pointerId) ? { x: e.clientX - r.left, y: e.clientY - r.top } : null
+    const sw = swipe.current
+    if (p && sw && !sw.multi && touches.current.size === 1 && ptz && viewRef.current.s === 1 && e.type === 'pointerup') {
+      const dx = p.x - sw.x
+      const dy = p.y - sw.y
+      if (Math.hypot(dx, dy) > 40) turn(dx, dy, r.width)
+    }
+    if (touches.current.size === 1) swipe.current = null
     touches.current.delete(e.pointerId)
     if (touches.current.size < 2) pinch.current = null
   }
@@ -409,7 +441,7 @@ function Live({ bridge }: { bridge: Bridge }) {
 
   return (
     <section
-      className={`screen${view.s > 1 ? ' zoomed' : ''}`}
+      className={`screen${view.s > 1 ? ' zoomed' : ''}${ptz ? ' swipes' : ''}`}
       aria-label="Video en vivo"
       onPointerDown={down}
       onPointerMove={moveP}
@@ -426,6 +458,7 @@ function Live({ bridge }: { bridge: Bridge }) {
         <span>{state || 'En vivo'}</span>
         <time>{now.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>
       </div>
+      {turning && <div className="osd turning" role="status">{turning}</div>}
       <div className="osd zoom" role="group" aria-label="Zoom digital">
         <button className="icon-btn" onClick={() => zoomBy(1 / 1.5)} disabled={view.s <= 1} aria-label="Alejar" title="Alejar">
           <Icon name="zout" />
@@ -478,9 +511,7 @@ function Pad({ bridge, onError }: { bridge: Bridge; onError: (m: string) => void
       style={{ gridArea: area }}
       aria-label={label}
       onPointerDown={(e) => {
-        try {
-      e.currentTarget.setPointerCapture(e.pointerId) // el arrastre sigue aunque el dedo salga del recuadro
-    } catch {}
+        e.currentTarget.setPointerCapture(e.pointerId)
         void send({ x, y })
       }}
       onPointerUp={() => void send({ stop: true })}
@@ -704,6 +735,7 @@ function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => 
   const [tour, setTour] = useState<Tour | null>(null)
   const [name, setName] = useState('')
   const [dwell, setDwell] = useState(20)
+  const [home, setHome] = useState('')
 
   const run = async <T,>(p: Promise<T>) => {
     try {
@@ -717,6 +749,8 @@ function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => 
   const refresh = async () => {
     const l = await run(api<Preset[]>(bridge, '/api/presets'))
     if (l) setList(l)
+    const h = await api<{ home: string }>(bridge, '/api/track').catch(() => null)
+    setHome(h?.home ?? '')
     const t = await run(api<Tour>(bridge, '/api/tour'))
     if (t) {
       setTour(t)
@@ -741,8 +775,24 @@ function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => 
   return (
     <div className="presets">
       <h2>Posiciones guardadas</h2>
+      {/* Casa la guarda el puente aparte (la CAM720 no guarda posiciones): se ve aquí, fuera del recorrido. */}
+      {home && !list.some((p) => p.token === home) && (
+        <div className="poslist">
+          <div className="posrow">
+            <span className="n" aria-hidden="true">⌂</span>
+            <button
+              className="grow name"
+              onClick={() => void run(api(bridge, '/api/presets/goto', { token: home })).then(refresh)}
+            >
+              Casa <span className="muted small">· no entra en el recorrido</span>
+            </button>
+          </div>
+        </div>
+      )}
       {list.length === 0 ? (
-        <p className="muted small">Mueve la cámara y guarda la posición con un nombre.</p>
+        <p className="muted small">
+          Todavía no hay posiciones para el recorrido. Gira la cámara, escribe un nombre abajo y toca Guardar aquí.
+        </p>
       ) : (
         <p className="muted small">El número es el orden del recorrido. Toca un nombre para ir ahí.</p>
       )}

@@ -181,7 +181,10 @@ export function createRecorder(opts, log = console.log) {
         st.pending = files.length
         if (!files.length) break
         const f = files[0]
-        const e = await rclone(['move', join(clipDir, f), `${o.remote.replace(/\/$/, '')}/${f.slice(0, 10)}`])
+        // moveto con el nombre completo: "move archivo carpeta" dejó en Google Drive un archivo llamado como la
+        // carpeta (la fecha) en vez de la carpeta con el clip dentro.
+        const dest = `${o.remote.replace(/\/$/, '')}/${f.slice(0, 10)}/${f}`
+        const e = await rclone(['moveto', join(clipDir, f), dest])
         if (e) {
           st.error = `subida: ${e}`
           break

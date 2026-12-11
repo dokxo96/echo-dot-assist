@@ -345,12 +345,14 @@ function Live({ bridge, ptz }: { bridge: Bridge; ptz: boolean }) {
   const swipeStop = useRef(0)
   const [turning, setTurning] = useState('')
   const turn = (dx: number, dy: number, w: number) => {
-    const len = Math.hypot(dx, dy)
-    const ms = Math.min(2500, Math.max(300, (len / w) * 2500))
-    const x = Math.round((-dx / len) * 60) / 100
-    const y = Math.round((dy / len) * 60) / 100
+    const ms = Math.min(3000, Math.max(300, (Math.max(Math.abs(dx), Math.abs(dy)) / w) * 3000))
+    // Un solo eje, el dominante, a la velocidad de las flechas: con pan y tilt a la vez la CAM720 hace solo el
+    // tilt, y como el dedo nunca va recto, un deslizamiento horizontal solo bajaba un poco la cámara.
+    const across = Math.abs(dx) >= Math.abs(dy)
+    const x = across ? (dx < 0 ? 0.5 : -0.5) : 0
+    const y = across ? 0 : dy < 0 ? -0.5 : 0.5
     clearTimeout(swipeStop.current)
-    setTurning(Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'Girando a la derecha' : 'Girando a la izquierda') : dy < 0 ? 'Bajando' : 'Subiendo')
+    setTurning(across ? (dx < 0 ? 'Girando a la derecha' : 'Girando a la izquierda') : dy < 0 ? 'Bajando' : 'Subiendo')
     api<{ limit?: boolean }>(bridge, '/api/ptz', { x, y }).then(
       (r) => r.limit && setTurning('Tope: no gira más hacia allá'),
       (e) => setTurning(e.message),
@@ -1205,6 +1207,26 @@ function Clips({ bridge }: { bridge: Bridge }) {
   }
   const src = (c: Clip) =>
     `${base(bridge)}/api/clips/${day}/${encodeURIComponent(c.name)}?token=${encodeURIComponent(bridge.token)}`
+  // Borrar en la nube. En Google Drive van a la papelera (se recuperan unos 30 días desde drive.google.com).
+  const [deleting, setDeleting] = useState(false)
+  const remove = (what: string, names?: string[]) => {
+    if (!confirm(`¿Borrar ${what} de la nube? En Google Drive van a la papelera y se recuperan desde ahí unos 30 días.`))
+      return
+    setDeleting(true)
+    api<{ removed: number }>(bridge, '/api/clips/delete', { day, names })
+      .then(
+        () => {
+          if (!names || names.includes(playing?.name ?? '')) setPlaying(null)
+          if (!names || names.length === clips?.length) {
+            setDay('')
+            setClips(null)
+            void loadDays()
+          } else setTick((t) => t + 1)
+        },
+        (e) => setError(e.message),
+      )
+      .finally(() => setDeleting(false))
+  }
 
   return (
     <section className="card live clips">
@@ -1217,21 +1239,33 @@ function Clips({ bridge }: { bridge: Bridge }) {
       {error && <p className="error">{error}</p>}
       {days && days.length === 0 && <p className="muted small">Todavía no hay clips en la nube.</p>}
       {days && days.length > 0 && (
-        <select
-          value={day}
-          onChange={(e) => {
-            setDay(e.target.value)
-            setClips(null)
-            setPlaying(null)
-          }}
-          aria-label="Día"
-        >
-          {days.map((d) => (
-            <option key={d} value={d}>
-              {dayLabel(d)}
-            </option>
-          ))}
-        </select>
+        <div className="row">
+          <select
+            className="grow"
+            value={day}
+            onChange={(e) => {
+              setDay(e.target.value)
+              setClips(null)
+              setPlaying(null)
+            }}
+            aria-label="Día"
+          >
+            {days.map((d) => (
+              <option key={d} value={d}>
+                {dayLabel(d)}
+              </option>
+            ))}
+          </select>
+          {clips && clips.length > 0 && (
+            <button
+              className="ghost danger"
+              disabled={deleting}
+              onClick={() => remove(clips.length === 1 ? `el único clip de ${dayLabel(day)}` : `los ${clips.length} clips de ${dayLabel(day)}`)}
+            >
+              Borrar día
+            </button>
+          )}
+        </div>
       )}
       {playing && (
         <div className="player">
@@ -1243,15 +1277,31 @@ function Clips({ bridge }: { bridge: Bridge }) {
             <a className="button ghost" href={src(playing)} download={playing.name}>
               Descargar
             </a>
+            <button
+              className="ghost danger"
+              disabled={deleting}
+              onClick={() => remove(`el clip de las ${playing.time}`, [playing.name])}
+            >
+              Borrar
+            </button>
           </div>
         </div>
       )}
       {clips && clips.length === 0 && <p className="muted small">Sin clips este día.</p>}
       {[...hours].map(([h, list]) => (
         <div key={h} className="hour">
-          <h3>
-            {h}:00 <span className="muted small">· {list.length}</span>
-          </h3>
+          <div className="split">
+            <h3>
+              {h}:00 <span className="muted small">· {list.length}</span>
+            </h3>
+            <button
+              className="ghost danger"
+              disabled={deleting}
+              onClick={() => remove(list.length === 1 ? `el clip de las ${list[0].time}` : `los ${list.length} clips de las ${h}:00`, list.map((c) => c.name))}
+            >
+              Borrar hora
+            </button>
+          </div>
           <div className="row">
             {list.map((c) => (
               <button

@@ -2,6 +2,9 @@
 // El video va por `rclone cat` con --offset/--count, así que el navegador puede saltar a cualquier punto
 // (peticiones Range: Safari no reproduce un MP4 sin ellas).
 import { spawn } from 'node:child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 
 const DAY = /^\d{4}-\d{2}-\d{2}$/
 const NAME = /^[\w-]+\.mp4$/
@@ -86,5 +89,28 @@ export function createClips({ remote, rclone = 'rclone' }) {
     res.on('close', () => p.kill())
   }
 
-  return { days, files, serve }
+  // Borrar clips de un día: los nombrados, o todos si no se nombra ninguno. En Google Drive rclone los manda a la
+  // papelera (use_trash, por omisión): se recuperan desde drive.google.com unos 30 días. En otras nubes o una
+  // carpeta local se borran del todo. El día sin clips se quita también.
+  async function remove(day, names) {
+    if (!DAY.test(day)) throw new Error('día no válido')
+    if (names && (!Array.isArray(names) || names.some((n) => !NAME.test(n)))) throw new Error('nombre no válido')
+    cache.delete(day)
+    const all = await files(day)
+    const gone = names ? all.filter((f) => names.includes(f.name)).map((f) => f.name) : all.map((f) => f.name)
+    if (gone.length) {
+      const dir = mkdtempSync(join(tmpdir(), 'clips-'))
+      try {
+        writeFileSync(join(dir, 'list'), gone.join('\n') + '\n')
+        await run(['delete', `${base}/${day}`, '--files-from-raw', join(dir, 'list')])
+      } finally {
+        rmSync(dir, { recursive: true, force: true })
+      }
+    }
+    cache.delete(day)
+    if (gone.length === all.length) await run(['rmdir', `${base}/${day}`]).catch(() => {}) // puede no estar vacío
+    return { removed: gone.length }
+  }
+
+  return { days, files, serve, remove }
 }

@@ -134,6 +134,7 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
           {error && <p className="error">{error}</p>}
           <p className="muted small">Cámara {status.camera ?? '(fuente propia)'}</p>
         </section>
+        {status.ptz && <Tracking bridge={bridge} />}
         <Recording bridge={bridge} />
         <Clips bridge={bridge} />
       </main>
@@ -394,6 +395,91 @@ function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => 
             : 'Va de una posición a otra en orden. Mover a mano lo detiene.'}
       </p>
     </div>
+  )
+}
+
+interface Track {
+  enabled: boolean
+  moves: number
+  away: boolean
+  paused: boolean
+  home: string
+  returnAfter: number
+  invertX: boolean
+  invertY: boolean
+  error: string
+}
+
+// Seguimiento automático, hecho por el puente: gira hacia lo que se mueve y vuelve a "casa" al rato.
+function Tracking({ bridge }: { bridge: Bridge }) {
+  const [t, setT] = useState<Track | null>(null)
+  const [list, setList] = useState<{ token: string; name: string }[]>([])
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const get = () => api<Track>(bridge, '/api/track').then(setT, (e) => setError(e.message))
+    void get()
+    api<{ token: string; name: string }[]>(bridge, '/api/presets').then(setList, () => {})
+    const id = setInterval(get, 3000)
+    return () => clearInterval(id)
+  }, [bridge])
+
+  if (!t) return null
+  const set = (b: Partial<Track>) =>
+    api<Track>(bridge, '/api/track', b).then(
+      (r) => {
+        setT(r)
+        setError('')
+      },
+      (e) => setError(e.message),
+    )
+
+  return (
+    <section className="card">
+      <h2>Seguimiento automático</h2>
+      <label className="toggle">
+        <span>
+          Seguir lo que se mueve
+          <small className="muted">Apaga el recorrido. Si mueves la cámara a mano, espera 30 s.</small>
+        </span>
+        <input type="checkbox" role="switch" checked={t.enabled} onChange={() => void set({ enabled: !t.enabled })} />
+      </label>
+      {t.enabled && (
+        <p className={t.paused ? 'rec' : 'rec on'}>
+          {t.paused ? 'En pausa: la moviste a mano' : '● Siguiendo'} · {t.moves} giros
+        </p>
+      )}
+      <label className="inline">
+        Volver a
+        <select value={t.home} onChange={(e) => void set({ home: e.target.value })} aria-label="Casa">
+          <option value="">(no volver)</option>
+          {list.map((p) => (
+            <option key={p.token} value={p.token}>
+              {p.name}
+            </option>
+          ))}
+        </select>
+        tras
+        <input
+          type="number"
+          min={10}
+          max={3600}
+          defaultValue={t.returnAfter}
+          onBlur={(e) => void set({ returnAfter: Number(e.target.value) })}
+          aria-label="Segundos"
+        />
+        s sin movimiento
+      </label>
+      <label className="inline">
+        <input type="checkbox" checked={t.invertX} onChange={() => void set({ invertX: !t.invertX })} />
+        Invertir izquierda/derecha
+      </label>
+      <label className="inline">
+        <input type="checkbox" checked={t.invertY} onChange={() => void set({ invertY: !t.invertY })} />
+        Invertir arriba/abajo
+      </label>
+      {(t.error || error) && <p className="error">{t.error || error}</p>}
+    </section>
   )
 }
 

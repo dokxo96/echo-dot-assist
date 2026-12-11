@@ -20,6 +20,7 @@ import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRecorder } from './recorder.mjs'
 import { createClips } from './clips.mjs'
+import { createTracker } from './tracker.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CONFIG = resolve(process.argv[2] ?? join(HERE, 'config.json'))
@@ -51,6 +52,7 @@ function loadConfig() {
     // go2rtc vuelve a dar el stream por RTSP, solo en 127.0.0.1, para el grabador: una sola conexión a la cámara.
     rtspLocal: c.rtspLocal ?? 8554,
     record: c.record ?? {},
+    track: c.track ?? {},
     raw: c,
   }
   if (!cfg.host && !cfg.source) {
@@ -465,6 +467,7 @@ const server = http.createServer(async (req, res) => {
       if (onvif.state !== 'ptz') return send(res, 409, { error: 'la cámara no ofrece movimiento por ONVIF' })
       const b = await readJson(req)
       tourStop()
+      tracker.pause()
       if (b.stop) await stop()
       else await move(b.x, b.y, b.zoom)
       return send(res, 200, { ok: true })
@@ -484,6 +487,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (url.pathname === '/api/presets/goto' && req.method === 'POST') {
       tourStop()
+      tracker.pause()
       await gotoPreset((await readJson(req)).token)
       return send(res, 200, { ok: true })
     }
@@ -497,12 +501,25 @@ const server = http.createServer(async (req, res) => {
         tourStop()
         if (b.dwell) tour.dwell = Math.max(5, Math.min(600, Number(b.dwell) || 20))
         if (b.on) {
+          // Recorrido y seguimiento se pelearían la cámara: uno apaga al otro.
+          setTrack({ enabled: false })
           tour.on = true
           tour.index = 0
           await tourStep()
         }
       }
       return send(res, 200, { on: tour.on, dwell: tour.dwell, at: tour.at, error: tour.error })
+    }
+    if (url.pathname === '/api/track') {
+      if (req.method === 'POST') {
+        const b = await readJson(req)
+        if (b.enabled) {
+          if (onvif.state !== 'ptz') return send(res, 409, { error: 'la cámara no ofrece movimiento por ONVIF' })
+          tourStop()
+        }
+        setTrack(b)
+      }
+      return send(res, 200, tracker.status())
     }
     if (url.pathname === '/api/record') {
       if (req.method === 'POST') {
@@ -569,6 +586,27 @@ const recorder = createRecorder(
   },
   (m) => console.log(`grabación: ${m}`),
 )
+const tracker = createTracker(
+  { input: `rtsp://127.0.0.1:${cfg.rtspLocal}/${STREAM}`, ffmpeg: cfg.record.ffmpeg ?? 'ffmpeg', ...cfg.track, enabled: false },
+  { move, stop, gotoPreset },
+  (m) => console.log(m),
+)
+if (cfg.track.enabled) tracker.setEnabled(true)
+
+// Cambia el seguimiento y lo guarda en config.json: al reiniciar el puente sigue como lo dejaste.
+function setTrack(b) {
+  const keep = {}
+  for (const k of ['enabled', 'home', 'returnAfter', 'invertX', 'invertY', 'sensitivity']) if (k in b) keep[k] = b[k]
+  if ('enabled' in keep) keep.enabled = Boolean(keep.enabled)
+  if ('home' in keep) keep.home = String(keep.home ?? '')
+  if ('invertX' in keep) keep.invertX = Boolean(keep.invertX)
+  if ('invertY' in keep) keep.invertY = Boolean(keep.invertY)
+  tracker.set(keep)
+  if ('enabled' in keep) tracker.setEnabled(keep.enabled)
+  const s = tracker.status()
+  cfg.raw.track = { ...(cfg.raw.track ?? {}), ...keep, returnAfter: s.returnAfter, sensitivity: s.sensitivity }
+  writeFileSync(CONFIG, JSON.stringify(cfg.raw, null, 2) + '\n', { mode: 0o600 })
+}
 const clips = createClips({ remote: cfg.record.remote, rclone: cfg.record.rclone })
 void discover()
 // La cámara puede estar apagada al arrancar el puente: se vuelve a buscar cada minuto mientras no aparezca.

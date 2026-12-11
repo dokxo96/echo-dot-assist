@@ -426,6 +426,29 @@ async function editPositions(b) {
   return list
 }
 
+// Predeterminados: una foto de los topes, las posiciones, la casa y el zoom del visor, en config.json "defaults",
+// para volver a ellos cuando quieras y solos tras una primera calibración (que borra topes y posiciones). Las
+// posiciones "pos:x,y" y los topes valen contra la esquina física, así que se guardan ya calibrada.
+async function saveDefaults(zoom) {
+  const st = await limits.status()
+  if (st.mode === 'estimada' && !st.calibrated) throw new Error('calibra antes de guardar los predeterminados')
+  const z = zoom && Number(zoom.s) >= 1 ? { s: +zoom.s, x: +zoom.x || 0, y: +zoom.y || 0 } : cfg.raw.defaults?.zoom
+  cfg.raw.defaults = { limits: st.limits, positions: await positions(), home: homeToken(), zoom: z, saved: Date.now() }
+  saveCfg()
+  return cfg.raw.defaults
+}
+
+async function restoreDefaults() {
+  const d = cfg.raw.defaults
+  if (!d) throw new Error('no hay predeterminados guardados')
+  limits.restore(d.limits)
+  cfg.raw.positions = d.positions ?? []
+  saveCfg()
+  setTrack({ home: d.home ?? '' })
+  console.log('predeterminados restaurados')
+  return d
+}
+
 // Casa: la posición preferida. Es una posición guardada más (se llama "Casa"); a ella vuelve el seguimiento,
 // termina la prueba y va la cámara al arrancar el puente.
 const homeToken = () => cfg.raw.track?.home || ''
@@ -508,7 +531,8 @@ async function calibrate() {
     const first = limits.calibrate()
     // La primera vez cambia el origen: una casa guardada como posición del puente ya no vale.
     if (first && homeToken().startsWith('pos:')) setTrack({ home: '' })
-    console.log(`calibrada${first ? ': marca los topes y la casa de nuevo' : ''}`)
+    if (first && cfg.raw.defaults) await restoreDefaults()
+    console.log(`calibrada${first && !cfg.raw.defaults ? ': marca los topes y la casa de nuevo' : ''}`)
     return first
   } finally {
     await stop().catch(() => {})
@@ -898,6 +922,19 @@ const server = http.createServer(async (req, res) => {
       const { cancel, ...out } = test
       return send(res, 200, out)
     }
+    // GET: los predeterminados guardados (o null). POST { save: true, zoom } o { restore: true }.
+    if (url.pathname === '/api/defaults') {
+      if (req.method === 'POST') {
+        const b = await readJson(req)
+        if (b.save) return send(res, 200, await saveDefaults(b.zoom))
+        if (b.restore) {
+          const d = await restoreDefaults()
+          if (d.home) await gotoPreset(d.home).catch((e) => console.error(`casa: ${e.message}`))
+          return send(res, 200, d)
+        }
+      }
+      return send(res, 200, cfg.raw.defaults ?? null)
+    }
     if (url.pathname === '/api/limits') {
       if (onvif.state !== 'ptz') return send(res, 409, { error: 'la cámara no ofrece movimiento por ONVIF' })
       if (req.method === 'POST') {
@@ -907,8 +944,10 @@ const server = http.createServer(async (req, res) => {
         else if (b.reset) limits.reset()
         else if (b.calibrate) {
           const first = await calibrate()
-          if (!first && homeToken()) await gotoPreset(homeToken()).catch((e) => console.error(`casa: ${e.message}`))
-          return send(res, 200, { ...(await limits.status()), first })
+          const restored = first && Boolean(cfg.raw.defaults)
+          if ((!first || restored) && homeToken())
+            await gotoPreset(homeToken()).catch((e) => console.error(`casa: ${e.message}`))
+          return send(res, 200, { ...(await limits.status()), first, restored })
         }
       }
       return send(res, 200, await limits.status())

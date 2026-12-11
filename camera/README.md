@@ -101,6 +101,18 @@ el video.
 En el mini PC sin pantalla: copia `~/.config/rclone/rclone.conf` de la Mac al mismo sitio en el mini PC (o usa
 `rclone authorize "drive"` en la Mac y pega el resultado en `rclone config` del mini PC).
 
+### Que arranque solo (Mac)
+
+```sh
+bash camera/macos/install.sh     # arranca ahora, al iniciar sesión y si se cae; la Mac no se duerme mientras corre
+tail -f ~/Library/Logs/camara-puente.log
+bash camera/macos/uninstall.sh   # quitarlo
+```
+
+Usa `caffeinate -is`: la Mac no se duerme por inactividad. Con la tapa cerrada una MacBook se duerme igual (salvo
+con monitor externo), así que déjala abierta; la pantalla sí se puede apagar. Tras un `git pull` reinícialo con
+`launchctl kickstart -k gui/$(id -u)/com.echodotassist.camara`.
+
 ### Desde fuera de casa (Tailscale)
 
 Con [Tailscale](https://tailscale.com) en la Mac y en el móvil:

@@ -42,6 +42,10 @@ function loadConfig() {
     rtspPath: c.rtspPath ?? '/live/ch00_0',
     // Fuente de go2rtc tal cual; si falta se arma con los datos de arriba. Útil para otras cámaras y pruebas.
     source: c.source,
+    // Solo video por defecto: la CAM720 a veces manda el video por el canal que go2rtc reservó al audio (go2rtc
+    // contaba 37 MB de "audio" y 0 de video; VLC lo veía bien). Con una sola pista no hay canal que confundir.
+    // "audio": true en config.json lo vuelve a pedir.
+    audio: c.audio === true,
     onvifPorts: c.onvifPort ? [c.onvifPort] : [80, 8899, 8000, 2020, 5000, 6688],
     listen: c.listen ?? '0.0.0.0',
     port: c.port ?? 8090,
@@ -106,9 +110,11 @@ const STREAM = 'cam'
 function source() {
   if (cfg.source) return cfg.source
   const auth = `${encodeURIComponent(cfg.user)}:${encodeURIComponent(cfg.password)}@`
-  return `rtsp://${auth}${cfg.host}:${cfg.rtspPort}${cfg.rtspPath}`
+  return `rtsp://${auth}${cfg.host}:${cfg.rtspPort}${cfg.rtspPath}${cfg.audio ? '' : '#media=video'}`
 }
 
+let go2rtcProc = null
+const started = Date.now()
 function startGo2rtc() {
   if (!cfg.go2rtc) {
     console.log(`go2rtc: no hay binario en ${HERE}; uso el que ya corra en ${cfg.go2rtcApi} (con un stream "${STREAM}")`)
@@ -131,6 +137,7 @@ function startGo2rtc() {
   writeFileSync(file, yaml, { mode: 0o600 })
   const run = () => {
     const p = spawn(cfg.go2rtc, ['-c', file], { stdio: ['ignore', 'inherit', 'inherit'] })
+    go2rtcProc = p
     p.on('exit', (code) => {
       console.error(`go2rtc terminó (${code}); lo reinicio en 3 s`)
       setTimeout(run, 3000)
@@ -904,6 +911,16 @@ server.on('upgrade', (req, socket, head) => {
 })
 
 startGo2rtc()
+// Vigía: con la grabación encendida el detector recibe video sin parar. Si pasa 60 s sin un cuadro (la cámara
+// siguió mandando audio y nada de video, y VLC sí la veía), go2rtc se reinicia y vuelve a pedir el stream.
+let go2rtcKicked = 0
+setInterval(() => {
+  const r = recorder.status()
+  if (!r.enabled || !go2rtcProc || Date.now() - Math.max(r.lastFrame, go2rtcKicked, started) < 60_000) return
+  go2rtcKicked = Date.now()
+  console.error('video: 60 s sin imagen de go2rtc; lo reinicio')
+  go2rtcProc.kill()
+}, 10_000)
 const recorder = createRecorder(
   {
     dir: join(HERE, 'recordings'),

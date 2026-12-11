@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<!-- HTTP to the bridge, off the render thread (roUrlTransfer may not run there). -->
+<component name="PtzTask" extends="Task">
+    <interface>
+        <field id="base" type="string" />
+        <!-- { id, method: "GET"|"POST", path, body: assocarray or invalid } -->
+        <field id="request" type="assocarray" alwaysNotify="true" />
+        <!-- { id, path, code, body (parsed JSON or invalid) } -->
+        <field id="response" type="assocarray" alwaysNotify="true" />
+    </interface>
+    <script type="text/brightscript" uri="pkg:/components/PtzTask.brs" />
+</component>

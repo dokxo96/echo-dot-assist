@@ -149,6 +149,11 @@ export function createLimits({ saved = {}, getStatus, stop, save }) {
       persist()
       return first
     },
+    // Los topes de los predeterminados. Valen en las coordenadas de la calibración con que se guardaron.
+    restore(l = {}) {
+      for (const k of Object.keys(st.limits)) st.limits[k] = Number.isFinite(l[k]) ? l[k] : null
+      persist()
+    },
     // Si moviste la cámara con la app de Jooan o la giraste con la mano, la estimación se pierde:
     // esto dice "aquí es el cero" de nuevo (los topes se borran, ya no valen).
     reset() {

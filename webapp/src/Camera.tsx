@@ -35,6 +35,17 @@ function zoomAt(v: View, k: number, px: number, py: number, w: number, h: number
   return clampView({ s, x: px - (px - v.x) * r, y: py - (py - v.y) * r }, w, h)
 }
 
+// El zoom con que abre el visor: el de los predeterminados del puente (en fracciones del recuadro, así vale en
+// cualquier pantalla) o 2x al centro. Lo comparten el visor y el botón "Guardar como predeterminados".
+export interface ZoomDefault {
+  s: number
+  x: number
+  y: number
+}
+const ZOOM_START: ZoomDefault = { s: 2, x: -0.5, y: -0.5 }
+let zoomNow: ZoomDefault = ZOOM_START
+const fromFrac = (z: ZoomDefault, w: number, h: number) => clampView({ s: z.s, x: z.x * w, y: z.y * h }, w, h)
+
 function clampView(v: View, w: number, h: number): View {
   if (v.s <= 1.001) return { s: 1, x: 0, y: 0 }
   return { s: v.s, x: Math.min(0, Math.max(w - w * v.s, v.x)), y: Math.min(0, Math.max(h - h * v.s, v.y)) }
@@ -173,7 +184,7 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
               : 'El go2rtc al que llega el puente no tiene el stream "cam": probablemente es otro go2rtc. Ciérralo y reinicia el puente.'}
           </div>
         )}
-        <Live bridge={bridge} />
+        <Live bridge={bridge} ptz={status.ptz} />
         {!status.ptz && panel === '' && (
           <p className="muted small">
             {status.onvif === 'buscando'
@@ -196,6 +207,10 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
             <details className="fold">
               <summary>Topes de giro</summary>
               <Limits bridge={bridge} />
+            </details>
+            <details className="fold">
+              <summary>Predeterminados</summary>
+              <Defaults bridge={bridge} />
             </details>
           </section>
         )}
@@ -280,7 +295,7 @@ function BridgeForm(props: {
 
 // <video-stream> es el reproductor de go2rtc: intenta WebRTC y cae a MSE. Se carga del puente, así siempre
 // coincide con la versión de go2rtc que sirve el video.
-function Live({ bridge }: { bridge: Bridge }) {
+function Live({ bridge, ptz }: { bridge: Bridge; ptz: boolean }) {
   const box = useRef<HTMLDivElement>(null)
   const [error, setError] = useState('')
   const [now, setNow] = useState(() => new Date())
@@ -299,13 +314,52 @@ function Live({ bridge }: { bridge: Bridge }) {
   const state = !rec?.enabled ? '' : rec.held ? 'En pausa' : rec.motion ? 'Grabando' : 'Vigilando'
 
   const [view, setView] = useState<View>({ s: 1, x: 0, y: 0 })
+  const zoomHome = useRef<ZoomDefault>(ZOOM_START)
+  // Abre con el zoom predeterminado; "Restaurar predeterminados" lo vuelve a poner con el evento cam-zoom.
+  useEffect(() => {
+    const apply = (z: ZoomDefault) => {
+      zoomHome.current = z
+      const el = box.current?.parentElement
+      if (el) setView(fromFrac(z, el.clientWidth, el.clientHeight))
+    }
+    api<{ zoom?: ZoomDefault } | null>(bridge, '/api/defaults').then(
+      (d) => apply(d?.zoom ?? ZOOM_START),
+      () => apply(ZOOM_START),
+    )
+    const on = (e: Event) => apply((e as CustomEvent<ZoomDefault>).detail)
+    window.addEventListener('cam-zoom', on)
+    return () => window.removeEventListener('cam-zoom', on)
+  }, [bridge])
   const viewRef = useRef(view)
   useEffect(() => {
     viewRef.current = view
+    const el = box.current?.parentElement
+    if (el?.clientWidth) zoomNow = { s: view.s, x: view.x / el.clientWidth, y: view.y / el.clientHeight }
   }, [view])
   const touches = useRef(new Map<number, { x: number; y: number }>())
   const pinch = useRef<{ d: number; mx: number; my: number } | null>(null)
   const lastTap = useRef(0)
+  // Un deslizamiento con un dedo y sin zoom gira la cámara. Como arrastrar un mapa: deslizar a la izquierda
+  // trae lo que está a la derecha. La dirección sale del trazo y el tiempo de giro de su largo.
+  const swipe = useRef<{ x: number; y: number; multi: boolean; at: number; view: View } | null>(null)
+  const swipeStop = useRef(0)
+  const [turning, setTurning] = useState('')
+  const turn = (dx: number, dy: number, w: number) => {
+    const len = Math.hypot(dx, dy)
+    const ms = Math.min(2500, Math.max(300, (len / w) * 2500))
+    const x = Math.round((-dx / len) * 60) / 100
+    const y = Math.round((dy / len) * 60) / 100
+    clearTimeout(swipeStop.current)
+    setTurning(Math.abs(dx) > Math.abs(dy) ? (dx < 0 ? 'Girando a la derecha' : 'Girando a la izquierda') : dy < 0 ? 'Bajando' : 'Subiendo')
+    api<{ limit?: boolean }>(bridge, '/api/ptz', { x, y }).then(
+      (r) => r.limit && setTurning('Tope: no gira más hacia allá'),
+      (e) => setTurning(e.message),
+    )
+    swipeStop.current = window.setTimeout(() => {
+      void api(bridge, '/api/ptz', { stop: true }).catch(() => {})
+      setTurning('')
+    }, ms)
+  }
   const rect = () => box.current!.parentElement!.getBoundingClientRect()
   const zoomBy = (k: number) => {
     const r = rect()
@@ -333,6 +387,9 @@ function Live({ bridge }: { bridge: Bridge }) {
     } catch {}
     const r = rect()
     touches.current.set(e.pointerId, { x: e.clientX - r.left, y: e.clientY - r.top })
+    if (touches.current.size === 1)
+      swipe.current = { x: e.clientX - r.left, y: e.clientY - r.top, multi: false, at: Date.now(), view: viewRef.current }
+    else if (swipe.current) swipe.current.multi = true
     if (touches.current.size === 2) {
       const [a, b] = [...touches.current.values()]
       pinch.current = { d: Math.hypot(a.x - b.x, a.y - b.y), mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 }
@@ -341,7 +398,7 @@ function Live({ bridge }: { bridge: Bridge }) {
       const now = Date.now()
       if (now - lastTap.current < 300) {
         const p = touches.current.get(e.pointerId)!
-        setView((v) => (v.s > 1 ? { s: 1, x: 0, y: 0 } : zoomAt(v, 2.5, p.x, p.y, r.width, r.height)))
+        setView((v) => (v.s > 1 ? { s: 1, x: 0, y: 0 } : zoomAt(v, zoomHome.current.s, p.x, p.y, r.width, r.height)))
         lastTap.current = 0
       } else lastTap.current = now
     }
@@ -369,6 +426,21 @@ function Live({ bridge }: { bridge: Bridge }) {
     }
   }
   const up = (e: PEvent) => {
+    const r = rect()
+    const p = touches.current.has(e.pointerId) ? { x: e.clientX - r.left, y: e.clientY - r.top } : null
+    const sw = swipe.current
+    // Sin zoom cualquier deslizamiento gira; con zoom solo uno rápido (un golpe de menos de 250 ms), porque el
+    // arrastre lento desplaza la imagen. Ese golpe no debe mover la imagen: vuelve a como estaba.
+    if (p && sw && !sw.multi && touches.current.size === 1 && ptz && e.type === 'pointerup') {
+      const dx = p.x - sw.x
+      const dy = p.y - sw.y
+      const flick = Date.now() - sw.at < 250
+      if (Math.hypot(dx, dy) > 40 && (sw.view.s === 1 || flick)) {
+        if (sw.view.s > 1) setView(sw.view)
+        turn(dx, dy, r.width)
+      }
+    }
+    if (touches.current.size === 1) swipe.current = null
     touches.current.delete(e.pointerId)
     if (touches.current.size < 2) pinch.current = null
   }
@@ -409,7 +481,7 @@ function Live({ bridge }: { bridge: Bridge }) {
 
   return (
     <section
-      className={`screen${view.s > 1 ? ' zoomed' : ''}`}
+      className={`screen${view.s > 1 ? ' zoomed' : ''}${ptz ? ' swipes' : ''}`}
       aria-label="Video en vivo"
       onPointerDown={down}
       onPointerMove={moveP}
@@ -426,6 +498,7 @@ function Live({ bridge }: { bridge: Bridge }) {
         <span>{state || 'En vivo'}</span>
         <time>{now.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>
       </div>
+      {turning && <div className="osd turning" role="status">{turning}</div>}
       <div className="osd zoom" role="group" aria-label="Zoom digital">
         <button className="icon-btn" onClick={() => zoomBy(1 / 1.5)} disabled={view.s <= 1} aria-label="Alejar" title="Alejar">
           <Icon name="zout" />
@@ -478,9 +551,7 @@ function Pad({ bridge, onError }: { bridge: Bridge; onError: (m: string) => void
       style={{ gridArea: area }}
       aria-label={label}
       onPointerDown={(e) => {
-        try {
-      e.currentTarget.setPointerCapture(e.pointerId) // el arrastre sigue aunque el dedo salga del recuadro
-    } catch {}
+        e.currentTarget.setPointerCapture(e.pointerId)
         void send({ x, y })
       }}
       onPointerUp={() => void send({ stop: true })}
@@ -560,11 +631,78 @@ function GoLimits({ bridge, onError }: { bridge: Bridge; onError: (m: string) =>
   )
 }
 
+interface Defaults {
+  limits: Record<string, number | null>
+  positions: { token: string; name: string }[]
+  home: string
+  zoom?: ZoomDefault
+  saved: number
+}
+
+// Una foto de los topes, las posiciones, la casa y el zoom actuales, para volver a ellos. El puente los vuelve a
+// poner solo tras una primera calibración, que borra topes y posiciones.
+function Defaults({ bridge }: { bridge: Bridge }) {
+  const [d, setD] = useState<Defaults | null>(null)
+  const [msg, setMsg] = useState('')
+  const [busy, setBusy] = useState(false)
+  useEffect(() => {
+    api<Defaults | null>(bridge, '/api/defaults').then(setD, (e) => setMsg(e.message))
+  }, [bridge])
+  const post = (b: object, ok: string) => {
+    setBusy(true)
+    api<Defaults>(bridge, '/api/defaults', b)
+      .then(
+        (r) => {
+          setD(r)
+          setMsg(ok)
+          if ('restore' in b && r.zoom) window.dispatchEvent(new CustomEvent('cam-zoom', { detail: r.zoom }))
+        },
+        (e) => setMsg(e.message),
+      )
+      .finally(() => setBusy(false))
+  }
+  const tops = d ? Object.values(d.limits ?? {}).filter((v) => v != null).length : 0
+  return (
+    <div className="defaults">
+      <p className="muted small">
+        {d
+          ? `Guardados el ${new Date(d.saved).toLocaleString('es', { dateStyle: 'short', timeStyle: 'short' })}: ${tops} de 4 topes, ${d.positions.length} posiciones${d.home ? ', casa' : ''} y zoom ${(d.zoom?.s ?? 2).toFixed(1)}x. Vuelven solos si recalibras desde cero.`
+          : 'Guarda los topes, las posiciones, la casa y el zoom de ahora para volver a ellos cuando quieras.'}
+      </p>
+      <div className="row">
+        <button
+          disabled={busy}
+          onClick={() =>
+            (!d || confirm('¿Reemplazar los predeterminados por lo de ahora?')) &&
+            post({ save: true, zoom: zoomNow }, 'Predeterminados guardados.')
+          }
+        >
+          Guardar como predeterminados
+        </button>
+        {d && (
+          <button
+            className="ghost"
+            disabled={busy}
+            onClick={() =>
+              confirm('¿Volver a los predeterminados? Se reemplazan los topes y las posiciones de ahora.') &&
+              post({ restore: true }, 'Predeterminados restaurados; la cámara va a casa.')
+            }
+          >
+            Restaurar
+          </button>
+        )}
+      </div>
+      {msg && <p className="muted small">{msg}</p>}
+    </div>
+  )
+}
+
 interface LimitsState {
   mode: 'camara' | 'estimada' | 'probar'
   limits: { left: number | null; right: number | null; up: number | null; down: number | null }
   calibrated?: boolean
   first?: boolean
+  restored?: boolean
 }
 
 // Topes de giro: marcas hasta dónde puede girar y el puente no deja pasar (flechas y seguimiento).
@@ -619,7 +757,13 @@ function Limits({ bridge }: { bridge: Bridge }) {
                 .then(
                   (r) => {
                     setL(r)
-                    setMsg(r.first ? 'Calibrada. Ahora marca los topes y la casa.' : 'Calibrada y de vuelta a casa.')
+                    setMsg(
+                      r.restored
+                        ? 'Calibrada, con los topes y posiciones predeterminados, y de vuelta a casa.'
+                        : r.first
+                          ? 'Calibrada. Ahora marca los topes y la casa.'
+                          : 'Calibrada y de vuelta a casa.',
+                    )
                   },
                   (e) => setMsg(e.message),
                 )
@@ -704,6 +848,7 @@ function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => 
   const [tour, setTour] = useState<Tour | null>(null)
   const [name, setName] = useState('')
   const [dwell, setDwell] = useState(20)
+  const [home, setHome] = useState('')
 
   const run = async <T,>(p: Promise<T>) => {
     try {
@@ -717,6 +862,8 @@ function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => 
   const refresh = async () => {
     const l = await run(api<Preset[]>(bridge, '/api/presets'))
     if (l) setList(l)
+    const h = await api<{ home: string }>(bridge, '/api/track').catch(() => null)
+    setHome(h?.home ?? '')
     const t = await run(api<Tour>(bridge, '/api/tour'))
     if (t) {
       setTour(t)
@@ -741,8 +888,24 @@ function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => 
   return (
     <div className="presets">
       <h2>Posiciones guardadas</h2>
+      {/* Casa la guarda el puente aparte (la CAM720 no guarda posiciones): se ve aquí, fuera del recorrido. */}
+      {home && !list.some((p) => p.token === home) && (
+        <div className="poslist">
+          <div className="posrow">
+            <span className="n" aria-hidden="true">⌂</span>
+            <button
+              className="grow name"
+              onClick={() => void run(api(bridge, '/api/presets/goto', { token: home })).then(refresh)}
+            >
+              Casa <span className="muted small">· no entra en el recorrido</span>
+            </button>
+          </div>
+        </div>
+      )}
       {list.length === 0 ? (
-        <p className="muted small">Mueve la cámara y guarda la posición con un nombre.</p>
+        <p className="muted small">
+          Todavía no hay posiciones para el recorrido. Gira la cámara, escribe un nombre abajo y toca Guardar aquí.
+        </p>
       ) : (
         <p className="muted small">El número es el orden del recorrido. Toca un nombre para ir ahí.</p>
       )}

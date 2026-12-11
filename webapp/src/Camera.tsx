@@ -384,12 +384,15 @@ function GoLimits({ bridge, onError }: { bridge: Bridge; onError: (m: string) =>
 interface LimitsState {
   mode: 'camara' | 'estimada' | 'probar'
   limits: { left: number | null; right: number | null; up: number | null; down: number | null }
+  calibrated?: boolean
+  first?: boolean
 }
 
 // Topes de giro: marcas hasta dónde puede girar y el puente no deja pasar (flechas y seguimiento).
 function Limits({ bridge }: { bridge: Bridge }) {
   const [l, setL] = useState<LimitsState | null>(null)
   const [msg, setMsg] = useState('')
+  const [calibrating, setCalibrating] = useState(false)
   useEffect(() => {
     api<LimitsState>(bridge, '/api/limits').then(setL, (e) => setMsg(e.message))
   }, [bridge])
@@ -412,7 +415,9 @@ function Limits({ bridge }: { bridge: Bridge }) {
       <p className="muted small">
         Gira con las flechas hasta el borde que quieres y toca el lado. Resaltados: los que ya tienen tope. La
         prueba pasa por cada posición guardada y empuja hacia cada tope; mira el video mientras tanto.
-        {l.mode === 'estimada' && ' Esta cámara no dice su posición: se calcula por tiempo y se corrige al ir a una posición guardada.'}
+        {l.mode === 'estimada' &&
+          ' Esta cámara no dice su posición: se calcula por tiempo y se desvía. Recalibrar la lleva a su esquina de abajo a la izquierda (tarda ~40 s) y desde ahí cuenta de nuevo.'}
+        {l.mode === 'estimada' && !l.calibrated && ' Calibra antes de marcar los topes y la casa.'}
       </p>
       <div className="row">
         {side('left', 'izquierdo')}
@@ -426,11 +431,24 @@ function Limits({ bridge }: { bridge: Bridge }) {
         </button>
         {l.mode === 'estimada' && (
           <button
-            className="ghost"
-            title="Si la moviste con la app de Jooan: pon la cámara al centro y toca aquí"
-            onClick={() => void post({ reset: true }, 'Posición puesta en cero; marca los topes de nuevo.')}
+            className={l.calibrated ? 'ghost' : 'primary'}
+            disabled={calibrating}
+            title="Si la moviste con la app de Jooan o se fue a la pared: la lleva a su esquina y cuenta desde ahí"
+            onClick={() => {
+              setCalibrating(true)
+              setMsg('Calibrando: va a su esquina de abajo a la izquierda…')
+              void api<LimitsState>(bridge, '/api/limits', { calibrate: true })
+                .then(
+                  (r) => {
+                    setL(r)
+                    setMsg(r.first ? 'Calibrada. Ahora marca los topes y la casa.' : 'Calibrada y de vuelta a casa.')
+                  },
+                  (e) => setMsg(e.message),
+                )
+                .finally(() => setCalibrating(false))
+            }}
           >
-            Recalibrar
+            {calibrating ? 'Calibrando…' : 'Recalibrar'}
           </button>
         )}
       </div>

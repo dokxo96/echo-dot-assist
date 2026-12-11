@@ -152,6 +152,12 @@ Si la cámara no guarda posiciones (la CAM720 contesta `ActionNotSupported`), Ca
 posición que da la cámara o, si no la da, la estimada por tiempo, y llega eje por eje. Estimada, llega cerca
 pero no exacta; si la mueves con la app de Jooan, vuelve a fijarla. Lo que la cámara rechaza queda en el log.
 
+**Recalibrar** (en Topes, solo si la cámara no dice su posición): la lleva a su esquina física de abajo a la
+izquierda, empujando más de lo que tarda en llegar (`"calibrate": {"pan": 40, "tilt": 15}` segundos en
+config.json), y ahí cuenta 0,0; desde entonces la estimación no pasa de esa esquina. La primera vez borra topes
+y casa (cambió el origen): márcalos de nuevo. Con la casa guardada en el puente, al arrancar se calibra y luego
+va a casa. Los errores de la grabación (por ejemplo, la cámara sin imagen) también quedan en el log.
+
 ## En el mini PC (después)
 
 Lo mismo: copia la carpeta `camera/` con su `config.json`, descarga el go2rtc de Linux

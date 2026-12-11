@@ -15,13 +15,17 @@ export function createLimits({ saved = {}, getStatus, stop, save }) {
     limits: { left: null, right: null, up: null, down: null, ...(saved.limits ?? {}) },
     est: { x: 0, y: 0, ...(saved.est ?? {}) },
     presets: { ...(saved.presets ?? {}) }, // token -> posición estimada al guardarla
+    // Calibrada: la esquina de abajo a la izquierda (el tope físico de la cámara) es 0,0. De ahí no puede pasar,
+    // así que la estimación tampoco: lo que se pierde empujando contra el tope ya no se acumula.
+    calibrated: saved.calibrated === true,
   }
   let motion = null // { vx, vy, t0 }
   let watch = null
   let stopping = false
   let camStart = null
 
-  const persist = () => save({ mode: st.mode, limits: st.limits, est: st.est, presets: st.presets })
+  const persist = () =>
+    save({ mode: st.mode, limits: st.limits, est: st.est, presets: st.presets, calibrated: st.calibrated })
 
   async function readCamera() {
     try {
@@ -42,7 +46,12 @@ export function createLimits({ saved = {}, getStatus, stop, save }) {
   function estNow() {
     if (!motion) return { ...st.est }
     const dt = (Date.now() - motion.t0) / 1000
-    return { x: st.est.x + motion.vx * dt, y: st.est.y + motion.vy * dt }
+    const p = { x: st.est.x + motion.vx * dt, y: st.est.y + motion.vy * dt }
+    if (st.calibrated) {
+      p.x = Math.max(0, p.x)
+      p.y = Math.max(0, p.y)
+    }
+    return p
   }
 
   async function pos() {
@@ -76,9 +85,10 @@ export function createLimits({ saved = {}, getStatus, stop, save }) {
       return { x: vx, y: vy }
     },
     // Ya se mandó el movimiento: vigilar hasta que llegue a un tope.
-    started(vx, vy) {
+    started(vx, vy, free = false) {
       if (!vx && !vy) return
       motion = { vx, vy, t0: Date.now() }
+      if (free) return // calibrando: va a propósito más allá de los topes, hasta el tope físico
       watch = setInterval(async () => {
         if (!motion || stopping) return
         const p = await pos()
@@ -125,17 +135,32 @@ export function createLimits({ saved = {}, getStatus, stop, save }) {
       if (st.presets[token]) st.est = { ...st.presets[token] }
       persist()
     },
+    // La cámara está en su esquina física de abajo a la izquierda: ahí es 0,0. La primera vez cambia el origen,
+    // así que los topes y las posiciones de antes ya no valen. Devuelve true si fue la primera.
+    calibrate() {
+      settle()
+      const first = !st.calibrated
+      st.est = { x: 0, y: 0 }
+      st.calibrated = true
+      if (first) {
+        st.presets = {}
+        for (const k of Object.keys(st.limits)) st.limits[k] = null
+      }
+      persist()
+      return first
+    },
     // Si moviste la cámara con la app de Jooan o la giraste con la mano, la estimación se pierde:
     // esto dice "aquí es el cero" de nuevo (los topes se borran, ya no valen).
     reset() {
       settle()
       st.est = { x: 0, y: 0 }
       st.presets = {}
+      st.calibrated = false
       for (const k of Object.keys(st.limits)) st.limits[k] = null
       persist()
     },
     async status() {
-      return { mode: await mode(), limits: { ...st.limits }, pos: await pos() }
+      return { mode: await mode(), limits: { ...st.limits }, pos: await pos(), calibrated: st.calibrated }
     },
   }
 }

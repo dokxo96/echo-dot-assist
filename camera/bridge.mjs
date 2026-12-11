@@ -19,6 +19,7 @@ import http from 'node:http'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createRecorder } from './recorder.mjs'
+import { createClips } from './clips.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CONFIG = resolve(process.argv[2] ?? join(HERE, 'config.json'))
@@ -513,6 +514,12 @@ const server = http.createServer(async (req, res) => {
       }
       return send(res, 200, recorder.status())
     }
+    if (url.pathname === '/api/clips' || url.pathname.startsWith('/api/clips/')) {
+      const [day, name] = url.pathname.slice('/api/clips/'.length).split('/').map(decodeURIComponent)
+      if (url.pathname === '/api/clips' || !day) return send(res, 200, { days: await clips.days() })
+      if (!name) return send(res, 200, { day, clips: await clips.files(day) })
+      return await clips.serve(req, res, day, name, CORS)
+    }
     if (url.pathname === '/api/onvif/retry' && req.method === 'POST') {
       await discover()
       return send(res, 200, { onvif: onvif.state })
@@ -562,6 +569,7 @@ const recorder = createRecorder(
   },
   (m) => console.log(`grabación: ${m}`),
 )
+const clips = createClips({ remote: cfg.record.remote, rclone: cfg.record.rclone })
 void discover()
 // La cámara puede estar apagada al arrancar el puente: se vuelve a buscar cada minuto mientras no aparezca.
 setInterval(() => {

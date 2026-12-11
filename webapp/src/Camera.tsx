@@ -135,6 +135,7 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
           <p className="muted small">Cámara {status.camera ?? '(fuente propia)'}</p>
         </section>
         <Recording bridge={bridge} />
+        <Clips bridge={bridge} />
       </main>
     </div>
   )
@@ -443,6 +444,121 @@ function Recording({ bridge }: { bridge: Bridge }) {
         {rec.keepDays ? ` · se borran a los ${rec.keepDays} días` : ''}
       </p>
       {(rec.error || error) && <p className="error">{rec.error || error}</p>}
+    </section>
+  )
+}
+
+interface Clip {
+  name: string
+  size: number
+  time: string // HH:MM:SS
+}
+
+const dayLabel = (d: string) =>
+  new Date(`${d}T12:00:00`).toLocaleDateString('es', { weekday: 'long', day: 'numeric', month: 'long' })
+
+// Los clips que subió la grabación, por día y por hora, servidos por el puente desde la nube.
+function Clips({ bridge }: { bridge: Bridge }) {
+  const [days, setDays] = useState<string[] | null>(null)
+  const [day, setDay] = useState('')
+  const [clips, setClips] = useState<Clip[] | null>(null)
+  const [playing, setPlaying] = useState<Clip | null>(null)
+  const [error, setError] = useState('')
+
+  const loadDays = () =>
+    api<{ days: string[] }>(bridge, '/api/clips').then(
+      (r) => {
+        setDays(r.days)
+        setError('')
+        setDay((d) => d || r.days[0] || '')
+      },
+      (e) => setError(e.message),
+    )
+
+  useEffect(() => {
+    void loadDays()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bridge])
+
+  useEffect(() => {
+    if (!day) return
+    let gone = false
+    api<{ clips: Clip[] }>(bridge, `/api/clips/${day}`).then(
+      (r) => !gone && setClips(r.clips),
+      (e) => !gone && setError(e.message),
+    )
+    return () => {
+      gone = true
+    }
+  }, [bridge, day])
+
+  const hours = new Map<string, Clip[]>()
+  for (const c of clips ?? []) {
+    const h = c.time.slice(0, 2)
+    hours.set(h, [...(hours.get(h) ?? []), c])
+  }
+  const src = (c: Clip) =>
+    `${base(bridge)}/api/clips/${day}/${encodeURIComponent(c.name)}?token=${encodeURIComponent(bridge.token)}`
+
+  return (
+    <section className="card live clips">
+      <div className="split">
+        <h2>Clips grabados</h2>
+        <button className="ghost" onClick={() => void loadDays()}>
+          Actualizar
+        </button>
+      </div>
+      {error && <p className="error">{error}</p>}
+      {days && days.length === 0 && <p className="muted small">Todavía no hay clips en la nube.</p>}
+      {days && days.length > 0 && (
+        <select
+          value={day}
+          onChange={(e) => {
+            setDay(e.target.value)
+            setClips(null)
+            setPlaying(null)
+          }}
+          aria-label="Día"
+        >
+          {days.map((d) => (
+            <option key={d} value={d}>
+              {dayLabel(d)}
+            </option>
+          ))}
+        </select>
+      )}
+      {playing && (
+        <div className="player">
+          <video key={playing.name} src={src(playing)} controls autoPlay playsInline />
+          <div className="row">
+            <span className="muted grow">
+              {dayLabel(day)} · {playing.time}
+            </span>
+            <a className="button ghost" href={src(playing)} download={playing.name}>
+              Descargar
+            </a>
+          </div>
+        </div>
+      )}
+      {clips && clips.length === 0 && <p className="muted small">Sin clips este día.</p>}
+      {[...hours].map(([h, list]) => (
+        <div key={h} className="hour">
+          <h3>
+            {h}:00 <span className="muted small">· {list.length}</span>
+          </h3>
+          <div className="row">
+            {list.map((c) => (
+              <button
+                key={c.name}
+                className={playing?.name === c.name ? 'primary' : ''}
+                onClick={() => setPlaying(c)}
+              >
+                {c.time.slice(0, 5)}
+              </button>
+            ))}
+          </div>
+        </div>
+      ))}
     </section>
   )
 }

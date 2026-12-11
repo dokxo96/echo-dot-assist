@@ -116,3 +116,7 @@ label.inline { flex-direction: row; align-items: center; gap: 8px; }
 input[type='number'] { width: 80px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); }
 .rec { font-weight: 600; color: var(--muted); }
 .rec.on { color: var(--danger); }
+.clips .player video { width: 100%; max-height: 60vh; background: #000; border-radius: 10px; display: block; }
+.clips .player { display: flex; flex-direction: column; gap: 8px; }
+.clips .hour h3 { margin: 0 0 6px; font-size: 0.95rem; }
+a.button { padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line); font-weight: 600; color: inherit; text-decoration: none; }

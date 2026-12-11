@@ -58,6 +58,7 @@ export function createRecorder(opts, log = console.log) {
     lastUpload: null,
     pending: 0,
     error: '',
+    held: false, // en pausa por la prueba de topes: el movimiento de la propia cámara no es un intruso
   }
   const procs = []
   let uploading = false
@@ -117,6 +118,7 @@ export function createRecorder(opts, log = console.log) {
 
   // Un píxel "cambió" si su brillo se movió más de 25 de 255: el ruido del sensor de noche queda por debajo.
   function judge(a, b) {
+    if (st.held) return
     let n = 0
     for (let i = 0; i < a.length; i++) if (Math.abs(a[i] - b[i]) > 25) n++
     const level = n / a.length
@@ -258,5 +260,13 @@ export function createRecorder(opts, log = console.log) {
   return {
     status: () => ({ ...st, remote: o.remote, keepDays: o.keepDays, sensitivity: o.sensitivity }),
     setEnabled,
+    // Pausa sin tocar la configuración guardada; un clip que había empezado se descarta.
+    hold(on) {
+      st.held = Boolean(on)
+      if (on) {
+        st.motion = false
+        st.clipStart = null
+      }
+    },
   }
 }

@@ -141,6 +141,12 @@ Si la cámara informa su posición (ONVIF GetStatus), se usa esa. Si no, el puen
 que gira, y la corrige cada vez que va a una posición guardada. Si la mueves desde la app de Jooan, esa
 cuenta se pierde: céntrala, toca "Recalibrar" y marca los topes otra vez.
 
+"Probar posiciones y topes" visita una vez cada posición guardada y empuja la cámara hacia cada tope.
+Mientras tanto miras el video, y al final ves el resultado de cada paso. Durante la prueba no se graba.
+
+"Fijar casa aquí" guarda la posición actual como **Casa**. A ella vuelven el seguimiento y la prueba,
+y la cámara va a Casa cada vez que arranca el puente (por ejemplo, tras un corte de luz).
+
 ## En el mini PC (después)
 
 Lo mismo: copia la carpeta `camera/` con su `config.json`, descarga el go2rtc de Linux
@@ -185,6 +191,8 @@ Todo bajo `/api/` pide `Authorization: Bearer <token>` o `?token=<token>`.
 | GET/POST | `/api/tour` | `{"on":true,"dwell":20}` | Recorrido entre posiciones |
 | GET/POST | `/api/track` | `{"enabled":true,"home":"<token>","returnAfter":60}` | Seguimiento automático (`invertX`/`invertY` si gira al revés) |
 | GET/POST | `/api/limits` | `{"mark":"left"}` (left/right/up/down), `{"clear":true}`, `{"reset":true}` | Topes de giro |
+| GET/POST | `/api/limits/test` | `{}` empieza, `{"cancel":true}` | Prueba: cada posición guardada y cada tope |
+| GET/POST | `/api/home` | `{"set":true}` fija aquí, `{"go":true}` va | Casa (posición preferida) |
 | GET/POST | `/api/record` | `{"enabled":true}` | Grabación por movimiento: estado, encender/apagar |
 | GET | `/api/clips` | | Días con clips en la nube, el más reciente primero |
 | GET | `/api/clips/<día>` | | Clips de ese día: `[{name, size, time}]` |

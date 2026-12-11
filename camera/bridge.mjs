@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url'
 import { createRecorder } from './recorder.mjs'
 import { createClips } from './clips.mjs'
 import { createTracker } from './tracker.mjs'
+import { createLimits } from './limits.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CONFIG = resolve(process.argv[2] ?? join(HERE, 'config.json'))
@@ -53,6 +54,7 @@ function loadConfig() {
     rtspLocal: c.rtspLocal ?? 8554,
     record: c.record ?? {},
     track: c.track ?? {},
+    ptzLimits: c.ptzLimits ?? {},
     raw: c,
   }
   if (!cfg.host && !cfg.source) {
@@ -236,18 +238,23 @@ function fixHost(addr) {
 }
 
 let stopTimer
+// Devuelve false si un tope no dejó moverse hacia allá.
 async function move(x, y, zoom = 0) {
   const clamp = (v) => Math.max(-1, Math.min(1, Number(v) || 0))
+  const v = await limits.before(clamp(x), clamp(y))
+  if (!v.x && !v.y && !zoom) return false
   await post(
     onvif.ptz,
     `<ContinuousMove xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken>` +
-      `<Velocity><PanTilt x="${clamp(x)}" y="${clamp(y)}" xmlns="http://www.onvif.org/ver10/schema"/>` +
+      `<Velocity><PanTilt x="${v.x}" y="${v.y}" xmlns="http://www.onvif.org/ver10/schema"/>` +
       (zoom ? `<Zoom x="${clamp(zoom)}" xmlns="http://www.onvif.org/ver10/schema"/>` : '') +
       `</Velocity></ContinuousMove>`,
   )
+  limits.started(v.x, v.y)
   // Si el navegador se cierra con el botón apretado, la cámara no debe girar para siempre.
   clearTimeout(stopTimer)
   stopTimer = setTimeout(() => stop().catch(() => {}), 3000)
+  return true
 }
 
 async function stop() {
@@ -257,7 +264,32 @@ async function stop() {
     `<Stop xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken>` +
       `<PanTilt>true</PanTilt><Zoom>true</Zoom></Stop>`,
   )
+  await limits.stopped()
 }
+
+// Posición que dice la cámara (de -1 a 1), si la da.
+async function ptzStatus() {
+  if (onvif.state !== 'ptz') throw new Error('sin PTZ')
+  const t = await post(
+    onvif.ptz,
+    `<GetStatus xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken></GetStatus>`,
+  )
+  const m = t.match(/Position>[\s\S]*?<(?:\w+:)?PanTilt\b([^>]*)>/)
+  const x = Number(m?.[1].match(/\bx="([^"]+)"/)?.[1])
+  const y = Number(m?.[1].match(/\by="([^"]+)"/)?.[1])
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('la cámara no da su posición')
+  return { x, y }
+}
+
+const limits = createLimits({
+  saved: cfg.ptzLimits,
+  getStatus: ptzStatus,
+  stop: () => stop(),
+  save: (v) => {
+    cfg.raw.ptzLimits = v
+    writeFileSync(CONFIG, JSON.stringify(cfg.raw, null, 2) + '\n', { mode: 0o600 })
+  },
+})
 
 // Posiciones guardadas: las presets de ONVIF viven en la cámara, así sobreviven a reinicios del puente.
 async function presets() {
@@ -280,6 +312,7 @@ async function gotoPreset(token) {
     `<GotoPreset xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken>` +
       `<PresetToken>${xml(token)}</PresetToken></GotoPreset>`,
   )
+  limits.presetReached(token)
 }
 
 async function savePreset(name) {
@@ -288,7 +321,9 @@ async function savePreset(name) {
     `<SetPreset xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken>` +
       `<PresetName>${xml(String(name).slice(0, 40))}</PresetName></SetPreset>`,
   )
-  return tag(t, 'PresetToken')
+  const token = tag(t, 'PresetToken')
+  limits.presetSaved(token)
+  return token
 }
 
 async function removePreset(token) {
@@ -469,7 +504,7 @@ const server = http.createServer(async (req, res) => {
       tourStop()
       tracker.pause()
       if (b.stop) await stop()
-      else await move(b.x, b.y, b.zoom)
+      else if (!(await move(b.x, b.y, b.zoom))) return send(res, 200, { ok: true, limit: true })
       return send(res, 200, { ok: true })
     }
     if (url.pathname === '/api/stream.m3u8' || url.pathname.startsWith('/api/hls/')) {
@@ -509,6 +544,16 @@ const server = http.createServer(async (req, res) => {
         }
       }
       return send(res, 200, { on: tour.on, dwell: tour.dwell, at: tour.at, error: tour.error })
+    }
+    if (url.pathname === '/api/limits') {
+      if (onvif.state !== 'ptz') return send(res, 409, { error: 'la cámara no ofrece movimiento por ONVIF' })
+      if (req.method === 'POST') {
+        const b = await readJson(req)
+        if (b.mark) await limits.mark(b.mark)
+        else if (b.clear) limits.clear()
+        else if (b.reset) limits.reset()
+      }
+      return send(res, 200, await limits.status())
     }
     if (url.pathname === '/api/track') {
       if (req.method === 'POST') {

@@ -120,6 +120,7 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
           {status.ptz ? (
             <>
               <Pad bridge={bridge} onError={setError} />
+              <Limits bridge={bridge} />
               <Presets bridge={bridge} onError={setError} />
             </>
           ) : (
@@ -249,7 +250,14 @@ function Live({ bridge }: { bridge: Bridge }) {
 
 // Mantener apretado mueve; soltar detiene. El puente detiene solo a los 3 s por si se pierde el "soltar".
 function Pad({ bridge, onError }: { bridge: Bridge; onError: (m: string) => void }) {
-  const send = (body: object) => api(bridge, '/api/ptz', body).then(() => onError('')).catch((e) => onError(e.message))
+  const send = (body: object) =>
+    api<{ limit?: boolean }>(bridge, '/api/ptz', body)
+      .then((r) => {
+        // Soltar el botón no borra el aviso del tope.
+        if (r.limit) onError('Tope alcanzado: no gira más hacia allá.')
+        else if (!('stop' in body)) onError('')
+      })
+      .catch((e) => onError(e.message))
   const dir = (label: string, x: number, y: number, area: string) => (
     <button
       style={{ gridArea: area }}
@@ -275,6 +283,64 @@ function Pad({ bridge, onError }: { bridge: Bridge; onError: (m: string) => void
       {dir('Derecha', 0.5, 0, 'right')}
       {dir('Abajo', 0, -0.5, 'down')}
     </div>
+  )
+}
+
+interface LimitsState {
+  mode: 'camara' | 'estimada' | 'probar'
+  limits: { left: number | null; right: number | null; up: number | null; down: number | null }
+}
+
+// Topes de giro: marcas hasta dónde puede girar y el puente no deja pasar (flechas y seguimiento).
+function Limits({ bridge }: { bridge: Bridge }) {
+  const [l, setL] = useState<LimitsState | null>(null)
+  const [msg, setMsg] = useState('')
+  useEffect(() => {
+    api<LimitsState>(bridge, '/api/limits').then(setL, (e) => setMsg(e.message))
+  }, [bridge])
+  if (!l) return null
+  const post = (b: object, ok: string) =>
+    api<LimitsState>(bridge, '/api/limits', b).then(
+      (r) => {
+        setL(r)
+        setMsg(ok)
+      },
+      (e) => setMsg(e.message),
+    )
+  const side = (k: keyof LimitsState['limits'], label: string) => (
+    <button className={l.limits[k] != null ? 'primary' : ''} onClick={() => void post({ mark: k }, `Tope ${label} guardado.`)}>
+      {label}
+    </button>
+  )
+  return (
+    <details className="limits">
+      <summary>Topes de giro</summary>
+      <p className="muted small">
+        Gira con las flechas hasta el borde que quieres y toca el lado. Resaltados: los que ya tienen tope.
+        {l.mode === 'estimada' && ' Esta cámara no dice su posición: se calcula por tiempo y se corrige al ir a una posición guardada.'}
+      </p>
+      <div className="row">
+        {side('left', 'izquierdo')}
+        {side('right', 'derecho')}
+        {side('up', 'arriba')}
+        {side('down', 'abajo')}
+      </div>
+      <div className="row">
+        <button className="ghost" onClick={() => void post({ clear: true }, 'Topes quitados.')}>
+          Quitar topes
+        </button>
+        {l.mode === 'estimada' && (
+          <button
+            className="ghost"
+            title="Si la moviste con la app de Jooan: pon la cámara al centro y toca aquí"
+            onClick={() => void post({ reset: true }, 'Posición puesta en cero; marca los topes de nuevo.')}
+          >
+            Recalibrar
+          </button>
+        )}
+      </div>
+      {msg && <p className="muted small">{msg}</p>}
+    </details>
   )
 }
 

@@ -94,6 +94,33 @@ interface Status {
 
 const base = (b: Bridge) => b.url.replace(/\/+$/, '')
 
+// Todo lo que se guarda (topes, posiciones, casa, predeterminados) vive en el puente, uno solo para el iPhone y la
+// Mac. Cada panel lo vuelve a leer cada pocos segundos, al volver a la pestaña o la app, y cuando otro panel de este
+// mismo cliente cambió algo ('cam-changed'): así lo que se marca en un aparato aparece en el otro sin recargar.
+function useLive(get: () => void, ms = 4000) {
+  const ref = useRef(get)
+  useEffect(() => {
+    ref.current = get
+  })
+  useEffect(() => {
+    const run = () => {
+      if (document.visibilityState === 'visible') ref.current()
+    }
+    run()
+    const id = setInterval(run, ms)
+    document.addEventListener('visibilitychange', run)
+    window.addEventListener('focus', run)
+    window.addEventListener('cam-changed', run)
+    return () => {
+      clearInterval(id)
+      document.removeEventListener('visibilitychange', run)
+      window.removeEventListener('focus', run)
+      window.removeEventListener('cam-changed', run)
+    }
+  }, [ms])
+}
+const changed = () => window.dispatchEvent(new Event('cam-changed'))
+
 async function api<T>(b: Bridge, path: string, body?: object): Promise<T> {
   const r = await fetch(base(b) + path, {
     method: body ? 'POST' : 'GET',
@@ -653,9 +680,7 @@ function Defaults({ bridge }: { bridge: Bridge }) {
   const [d, setD] = useState<Defaults | null>(null)
   const [msg, setMsg] = useState('')
   const [busy, setBusy] = useState(false)
-  useEffect(() => {
-    api<Defaults | null>(bridge, '/api/defaults').then(setD, (e) => setMsg(e.message))
-  }, [bridge])
+  useLive(() => void api<Defaults | null>(bridge, '/api/defaults').then(setD, (e) => setMsg(e.message)))
   const post = (b: object, ok: string) => {
     setBusy(true)
     api<Defaults>(bridge, '/api/defaults', b)
@@ -663,6 +688,7 @@ function Defaults({ bridge }: { bridge: Bridge }) {
         (r) => {
           setD(r)
           setMsg(ok)
+          changed()
           if ('restore' in b && r.zoom) window.dispatchEvent(new CustomEvent('cam-zoom', { detail: r.zoom }))
         },
         (e) => setMsg(e.message),
@@ -718,15 +744,14 @@ function Limits({ bridge }: { bridge: Bridge }) {
   const [l, setL] = useState<LimitsState | null>(null)
   const [msg, setMsg] = useState('')
   const [calibrating, setCalibrating] = useState(false)
-  useEffect(() => {
-    api<LimitsState>(bridge, '/api/limits').then(setL, (e) => setMsg(e.message))
-  }, [bridge])
+  useLive(() => void api<LimitsState>(bridge, '/api/limits').then(setL, (e) => setMsg(e.message)))
   if (!l) return null
   const post = (b: object, ok: string) =>
     api<LimitsState>(bridge, '/api/limits', b).then(
       (r) => {
         setL(r)
         setMsg(ok)
+        changed()
       },
       (e) => setMsg(e.message),
     )
@@ -765,6 +790,7 @@ function Limits({ bridge }: { bridge: Bridge }) {
                 .then(
                   (r) => {
                     setL(r)
+                    changed()
                     setMsg(
                       r.restored
                         ? 'Calibrada, con los topes y posiciones predeterminados, y de vuelta a casa.'
@@ -882,16 +908,10 @@ function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => 
   const edit = async (b: object) => {
     const l = await run(api<Preset[]>(bridge, '/api/presets/edit', b))
     if (l) setList(l)
+    changed()
   }
 
-  useEffect(() => {
-    void refresh()
-    const id = setInterval(() => {
-      void api<Tour>(bridge, '/api/tour').then(setTour, () => {})
-    }, 5000)
-    return () => clearInterval(id)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bridge])
+  useLive(() => void refresh())
 
   return (
     <div className="presets">
@@ -972,7 +992,7 @@ function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => 
           if (!name.trim()) return
           void run(api(bridge, '/api/presets', { name: name.trim() })).then(() => {
             setName('')
-            void refresh()
+            changed()
           })
         }}
       >
@@ -1033,10 +1053,10 @@ function Tracking({ bridge }: { bridge: Bridge }) {
   useEffect(() => {
     const get = () => api<Track>(bridge, '/api/track').then(setT, (e) => setError(e.message))
     void get()
-    api<{ token: string; name: string }[]>(bridge, '/api/presets').then(setList, () => {})
     const id = setInterval(get, 3000)
     return () => clearInterval(id)
   }, [bridge])
+  useLive(() => void api<{ token: string; name: string }[]>(bridge, '/api/presets').then(setList, () => {}), 10000)
 
   if (!t) return null
   const set = (b: Partial<Track>) =>

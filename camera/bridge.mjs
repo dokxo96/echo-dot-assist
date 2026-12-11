@@ -356,8 +356,61 @@ async function setHome() {
 // Prueba: pasa una vez por cada posición guardada y empuja hacia cada tope marcado, para ver con tus ojos
 // que los ángulos se ven bien y que la cámara se detiene en los topes. Mover a mano la cancela.
 const test = { running: false, step: '', steps: [], error: '', cancel: false }
+// Un viaje automático (a un tope o al centro) desde el control: las flechas lo cancelan.
+const trip = { running: false, cancel: false }
+const cancelled = () => test.cancel || trip.cancel
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 const SIDE = { left: ['izquierdo', -0.5, 0], right: ['derecho', 0.5, 0], up: ['arriba', 0, 0.5], down: ['abajo', 0, -0.5] }
+
+// Lleva un eje a una posición (la otra queda quieta): se mueve despacio y se para al cruzarla.
+async function moveAxisTo(axis, target, maxMs = 15000) {
+  const at = async () => (await limits.status()).pos[axis]
+  let d = target - (await at())
+  if (Math.abs(d) < 0.02) return true
+  const v = Math.sign(d) * 0.3
+  const t0 = Date.now()
+  try {
+    while (Date.now() - t0 < maxMs && !cancelled()) {
+      if (!(await move(axis === 'x' ? v : 0, axis === 'y' ? v : 0))) return false
+      const step = Date.now()
+      while (Date.now() - step < 2000) {
+        await sleep(100)
+        d = target - (await at())
+        if (Math.sign(d) !== Math.sign(v) || Math.abs(d) < 0.02) return true
+      }
+    }
+    return false
+  } finally {
+    await stop().catch(() => {})
+  }
+}
+
+// Va a un tope con el otro eje centrado: a medio camino entre sus dos topes, o donde está Casa si le falta alguno.
+async function goSide(k, lim) {
+  const [, x, y] = SIDE[k]
+  const other = x ? 'y' : 'x'
+  const [a, b] = other === 'y' ? [lim.down, lim.up] : [lim.left, lim.right]
+  let centered = ''
+  if (a != null && b != null) {
+    centered = (await moveAxisTo(other, (a + b) / 2)) ? ' (centrado entre topes)' : ' (no pude centrar)'
+  } else if (homeToken()) {
+    await gotoPreset(homeToken())
+    await sleep(3000)
+    centered = ' (desde Casa)'
+  }
+  // Se insiste hacia el tope (move() para solo a los 3 s) hasta que el puente no deje seguir.
+  let reached = false
+  for (let i = 0; i < 40 && !cancelled(); i++) {
+    if (!(await move(x, y))) {
+      reached = true
+      break
+    }
+    await sleep(1000)
+  }
+  await stop().catch(() => {})
+  const pos = (await limits.status()).pos[x ? 'x' : 'y']
+  return { centered, reached, off: Math.abs(pos - lim[k]) }
+}
 
 async function runTest(dwell = 5) {
   Object.assign(test, { running: true, step: '', steps: [], error: '', cancel: false })
@@ -379,19 +432,8 @@ async function runTest(dwell = 5) {
       if (test.cancel) break
       if (lim[k] == null) continue
       test.step = `Tope ${name}`
-      // Se insiste hacia el tope (move() para solo a los 3 s) hasta que el puente no deje seguir.
-      let reached = false
-      for (let i = 0; i < 40 && !test.cancel; i++) {
-        if (!(await move(x, y))) {
-          reached = true
-          break
-        }
-        await sleep(1000)
-      }
-      await stop().catch(() => {})
-      const pos = (await limits.status()).pos[x ? 'x' : 'y']
-      const off = Math.abs(pos - lim[k])
-      note(test.step, reached ? `se detuvo en el tope (a ${off.toFixed(2)} de la marca)` : 'no llegó al tope en 40 s')
+      const { centered, reached, off } = await goSide(k, lim)
+      note(test.step + centered, reached ? `se detuvo en el tope (a ${off.toFixed(2)} de la marca)` : 'no llegó al tope en 40 s')
       await sleep(dwell * 1000)
     }
     const back = list.find((p) => p.token === homeToken()) ?? list[0]
@@ -583,7 +625,8 @@ const server = http.createServer(async (req, res) => {
       const b = await readJson(req)
       tourStop()
       tracker.pause()
-      test.cancel = true
+      if (test.running) test.cancel = true
+      if (trip.running) trip.cancel = true
       if (b.stop) await stop()
       else if (!(await move(b.x, b.y, b.zoom))) return send(res, 200, { ok: true, limit: true })
       return send(res, 200, { ok: true })
@@ -640,11 +683,38 @@ const server = http.createServer(async (req, res) => {
       }
       return send(res, 200, { home: homeToken() })
     }
+    if (url.pathname === '/api/limits/go' && req.method === 'POST') {
+      if (onvif.state !== 'ptz') return send(res, 409, { error: 'la cámara no ofrece movimiento por ONVIF' })
+      const b = await readJson(req)
+      if (b.cancel) {
+        if (trip.running) trip.cancel = true
+        return send(res, 200, { ok: true })
+      }
+      if (trip.running || test.running) return send(res, 409, { error: 'ya hay un movimiento automático en curso' })
+      const lim = (await limits.status()).limits
+      if (b.side && !(b.side in SIDE)) return send(res, 400, { error: 'lado no válido' })
+      if (b.side && lim[b.side] == null) return send(res, 400, { error: 'ese tope no está marcado' })
+      tourStop()
+      tracker.pause(60_000)
+      Object.assign(trip, { running: true, cancel: false })
+      try {
+        if (b.side) {
+          const r = await goSide(b.side, lim)
+          return send(res, 200, { ok: true, reached: r.reached })
+        }
+        // Centro: a medio camino en cada eje que tenga sus dos topes.
+        if (lim.left != null && lim.right != null) await moveAxisTo('x', (lim.left + lim.right) / 2)
+        if (lim.up != null && lim.down != null) await moveAxisTo('y', (lim.up + lim.down) / 2)
+        return send(res, 200, { ok: true })
+      } finally {
+        trip.running = false
+      }
+    }
     if (url.pathname === '/api/limits/test') {
       if (onvif.state !== 'ptz') return send(res, 409, { error: 'la cámara no ofrece movimiento por ONVIF' })
       if (req.method === 'POST') {
         const b = await readJson(req)
-        if (b.cancel) test.cancel = true
+        if (b.cancel && test.running) test.cancel = true
         else if (!test.running) void runTest(Math.max(2, Math.min(30, Number(b.dwell) || 5)))
       }
       const { cancel, ...out } = test

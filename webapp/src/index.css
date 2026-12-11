@@ -137,3 +137,19 @@ a.button { padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line
 .limits .test { margin-top: 0.75rem; }
 .limits .test ol { margin: 0.5rem 0; padding-left: 1.25rem; }
 .home { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.75rem 0; }
+
+/* Cámara: móvil primero. El video arriba y los controles de uno en uno bajo él. */
+.cam { display: flex; flex-direction: column; gap: 12px; max-width: 760px; margin: 0 auto; width: 100%; }
+.cam .live { gap: 10px; }
+.cam .live > .row button { padding: 6px 12px; font-size: 0.85rem; }
+.tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+@media (min-width: 640px) { .tools { grid-template-columns: repeat(6, 1fr); } }
+.tools button { padding: 8px 6px; font-size: 0.85rem; white-space: nowrap; }
+.golimits { display: flex; flex-direction: column; gap: 6px; }
+.golimits button { padding: 8px 10px; font-size: 0.85rem; }
+@media (max-width: 560px) {
+  .cam { gap: 10px; }
+  .cam .card { padding: 12px; border-radius: 12px; }
+  .cam .live { padding: 0; border: 0; background: none; }
+  .cam .video { border-radius: 8px; }
+}

@@ -1,8 +1,17 @@
 // La cámara IP, a través del puente local (camera/bridge.mjs): video de go2rtc (WebRTC o MSE) y movimiento por
 // ONVIF. No pasa por Home Assistant: funciona aunque todavía no lo tengas.
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 
 const STORE = 'echo-control-camera'
+
+const PANELS = [
+  { id: 'move', icon: '✥', label: 'Mover', ptz: true },
+  { id: 'presets', icon: '★', label: 'Posiciones', ptz: true },
+  { id: 'limits', icon: '⇹', label: 'Topes', ptz: true },
+  { id: 'track', icon: '◎', label: 'Seguir', ptz: true },
+  { id: 'rec', icon: '●', label: 'Grabar', ptz: false },
+  { id: 'clips', icon: '▶', label: 'Clips', ptz: false },
+]
 
 interface Bridge {
   url: string
@@ -46,6 +55,9 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
   const [bridge, setBridge] = useState<Bridge | null>(loadBridge)
   const [status, setStatus] = useState<Status | null>(null)
   const [error, setError] = useState('')
+  // Móvil primero: el video manda y los controles se abren de uno en uno bajo él.
+  const [panel, setPanel] = useState(() => localStorage.getItem('echo-control-camera-panel') ?? '')
+  useEffect(() => localStorage.setItem('echo-control-camera-panel', panel), [panel])
   const [busy, setBusy] = useState(false)
 
   async function connect(b: Bridge) {
@@ -106,7 +118,7 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
   return (
     <div className="app">
       {header}
-      <main className="grid">
+      <main className="cam">
         {status.go2rtc && status.go2rtc !== 'ok' && (
           <div className="banner live">
             {status.go2rtc === 'apagado'
@@ -114,31 +126,53 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
               : 'El go2rtc al que llega el puente no tiene el stream "cam": probablemente es otro go2rtc. Ciérralo y reinicia el puente.'}
           </div>
         )}
-        <Live bridge={bridge} />
-        <section className="card">
-          <h2>Movimiento</h2>
-          {status.ptz ? (
-            <>
-              <Pad bridge={bridge} onError={setError} />
-              <Home bridge={bridge} onError={setError} />
-              <Limits bridge={bridge} />
-              <Presets bridge={bridge} onError={setError} />
-            </>
-          ) : (
-            <p className="muted small">
-              {status.onvif === 'buscando'
-                ? 'Buscando ONVIF en la cámara…'
-                : status.onvif === 'sin-ptz'
-                  ? 'La cámara responde por ONVIF pero no ofrece movimiento.'
-                  : 'No encontré ONVIF en la cámara: solo video. Pon "onvifPort" en config.json si sabes su puerto.'}
-            </p>
-          )}
-          {error && <p className="error">{error}</p>}
-          <p className="muted small">Cámara {status.camera ?? '(fuente propia)'}</p>
-        </section>
-        {status.ptz && <Tracking bridge={bridge} />}
-        <Recording bridge={bridge} />
-        <Clips bridge={bridge} />
+        <Live bridge={bridge}>
+          <nav className="tools" aria-label="Controles">
+            {PANELS.filter((p) => status.ptz || !p.ptz).map((p) => (
+              <button
+                key={p.id}
+                className={panel === p.id ? 'primary' : 'ghost'}
+                aria-pressed={panel === p.id}
+                onClick={() => setPanel(panel === p.id ? '' : p.id)}
+              >
+                <span aria-hidden>{p.icon}</span> {p.label}
+              </button>
+            ))}
+          </nav>
+        </Live>
+        {!status.ptz && panel === '' && (
+          <p className="muted small">
+            {status.onvif === 'buscando'
+              ? 'Buscando ONVIF en la cámara…'
+              : status.onvif === 'sin-ptz'
+                ? 'La cámara responde por ONVIF pero no ofrece movimiento.'
+                : 'No encontré ONVIF en la cámara: solo video. Pon "onvifPort" en config.json si sabes su puerto.'}
+          </p>
+        )}
+        {panel === 'move' && (
+          <section className="card">
+            <Pad bridge={bridge} onError={setError} />
+            <Home bridge={bridge} onError={setError} />
+            <GoLimits bridge={bridge} onError={setError} />
+            {error && <p className="error">{error}</p>}
+          </section>
+        )}
+        {panel === 'limits' && (
+          <section className="card">
+            <h2>Topes de giro</h2>
+            <Limits bridge={bridge} />
+          </section>
+        )}
+        {panel === 'presets' && (
+          <section className="card">
+            <h2>Posiciones y recorrido</h2>
+            <Presets bridge={bridge} onError={setError} />
+            {error && <p className="error">{error}</p>}
+          </section>
+        )}
+        {panel === 'track' && <Tracking bridge={bridge} />}
+        {panel === 'rec' && <Recording bridge={bridge} />}
+        {panel === 'clips' && <Clips bridge={bridge} />}
       </main>
     </div>
   )
@@ -197,7 +231,7 @@ function BridgeForm(props: {
 
 // <video-stream> es el reproductor de go2rtc: intenta WebRTC y cae a MSE. Se carga del puente, así siempre
 // coincide con la versión de go2rtc que sirve el video.
-function Live({ bridge }: { bridge: Bridge }) {
+function Live({ bridge, children }: { bridge: Bridge; children?: ReactNode }) {
   const box = useRef<HTMLDivElement>(null)
   const [error, setError] = useState('')
 
@@ -240,11 +274,14 @@ function Live({ bridge }: { bridge: Bridge }) {
       <div className="video" ref={box} />
       {error && <p className="error">{error}</p>}
       <div className="row">
-        <button onClick={photo}>Foto</button>
+        <button className="ghost" onClick={photo}>
+          Foto
+        </button>
         <button className="ghost" onClick={() => box.current?.requestFullscreen?.()}>
           Pantalla completa
         </button>
       </div>
+      {children}
     </section>
   )
 }
@@ -316,6 +353,34 @@ function Home({ bridge, onError }: { bridge: Bridge; onError: (m: string) => voi
   )
 }
 
+// Ir a un tope con el otro eje centrado (a medio camino entre sus topes), o al centro de todo.
+function GoLimits({ bridge, onError }: { bridge: Bridge; onError: (m: string) => void }) {
+  const [busy, setBusy] = useState(false)
+  const go = (b: object) => {
+    setBusy(true)
+    api(bridge, '/api/limits/go', b)
+      .then(() => onError(''), (e) => onError(e.message))
+      .finally(() => setBusy(false))
+  }
+  return (
+    <div className="golimits">
+      <span className="muted small">Ir al tope, centrado en el otro eje:</span>
+      <div className="row">
+        <button disabled={busy} onClick={() => go({ side: 'left' })}>⇤ Izq.</button>
+        <button disabled={busy} onClick={() => go({ side: 'up' })}>⤒ Arriba</button>
+        <button disabled={busy} onClick={() => go({ center: true })}>◎ Centro</button>
+        <button disabled={busy} onClick={() => go({ side: 'down' })}>⤓ Abajo</button>
+        <button disabled={busy} onClick={() => go({ side: 'right' })}>Der. ⇥</button>
+        {busy && (
+          <button className="ghost" onClick={() => void api(bridge, '/api/limits/go', { cancel: true })}>
+            Parar
+          </button>
+        )}
+      </div>
+    </div>
+  )
+}
+
 interface LimitsState {
   mode: 'camara' | 'estimada' | 'probar'
   limits: { left: number | null; right: number | null; up: number | null; down: number | null }
@@ -343,8 +408,7 @@ function Limits({ bridge }: { bridge: Bridge }) {
     </button>
   )
   return (
-    <details className="limits">
-      <summary>Topes de giro</summary>
+    <div className="limits">
       <p className="muted small">
         Gira con las flechas hasta el borde que quieres y toca el lado. Resaltados: los que ya tienen tope. La
         prueba pasa por cada posición guardada y empuja hacia cada tope; mira el video mientras tanto.
@@ -372,7 +436,7 @@ function Limits({ bridge }: { bridge: Bridge }) {
       </div>
       {msg && <p className="muted small">{msg}</p>}
       <TestRun bridge={bridge} />
-    </details>
+    </div>
   )
 }
 

@@ -143,6 +143,8 @@ cuenta se pierde: céntrala, toca "Recalibrar" y marca los topes otra vez.
 
 "Probar posiciones y topes" visita una vez cada posición guardada y empuja la cámara hacia cada tope.
 Mientras tanto miras el video, y al final ves el resultado de cada paso. Durante la prueba no se graba.
+Antes de empujar hacia un tope, el otro eje se centra entre sus dos topes (o, si falta alguno, en Casa).
+En "Mover", los botones Izq., Arriba, Centro, Abajo y Der. hacen ese mismo movimiento.
 
 "Fijar casa aquí" guarda la posición actual como **Casa**. A ella vuelven el seguimiento y la prueba,
 y la cámara va a Casa cada vez que arranca el puente (por ejemplo, tras un corte de luz).
@@ -192,6 +194,7 @@ Todo bajo `/api/` pide `Authorization: Bearer <token>` o `?token=<token>`.
 | GET/POST | `/api/track` | `{"enabled":true,"home":"<token>","returnAfter":60}` | Seguimiento automático (`invertX`/`invertY` si gira al revés) |
 | GET/POST | `/api/limits` | `{"mark":"left"}` (left/right/up/down), `{"clear":true}`, `{"reset":true}` | Topes de giro |
 | GET/POST | `/api/limits/test` | `{}` empieza, `{"cancel":true}` | Prueba: cada posición guardada y cada tope |
+| POST | `/api/limits/go` | `{"side":"left"}`, `{"center":true}`, `{"cancel":true}` | Ir a un tope con el otro eje centrado, o al centro |
 | GET/POST | `/api/home` | `{"set":true}` fija aquí, `{"go":true}` va | Casa (posición preferida) |
 | GET/POST | `/api/record` | `{"enabled":true}` | Grabación por movimiento: estado, encender/apagar |
 | GET | `/api/clips` | | Días con clips en la nube, el más reciente primero |

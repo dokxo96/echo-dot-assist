@@ -126,6 +126,7 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
           {error && <p className="error">{error}</p>}
           <p className="muted small">Cámara {status.camera ?? '(fuente propia)'}</p>
         </section>
+        <Recording bridge={bridge} />
       </main>
     </div>
   )
@@ -384,5 +385,56 @@ function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => 
             : 'Va de una posición a otra en orden. Mover a mano lo detiene.'}
       </p>
     </div>
+  )
+}
+
+interface Rec {
+  enabled: boolean
+  motion: boolean
+  clips: number
+  uploaded: number
+  pending: number
+  lastUpload: string | null
+  error: string
+  remote: string
+  keepDays: number
+}
+
+// Grabación por movimiento y subida a la nube (rclone), en el puente.
+function Recording({ bridge }: { bridge: Bridge }) {
+  const [rec, setRec] = useState<Rec | null>(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    const get = () => api<Rec>(bridge, '/api/record').then(setRec, (e) => setError(e.message))
+    void get()
+    const id = setInterval(get, 3000)
+    return () => clearInterval(id)
+  }, [bridge])
+
+  if (!rec) return null
+  const toggle = () =>
+    api<Rec>(bridge, '/api/record', { enabled: !rec.enabled }).then(setRec, (e) => setError(e.message))
+
+  return (
+    <section className="card">
+      <h2>Grabación por movimiento</h2>
+      <label className="toggle">
+        <span>
+          Grabar y subir a la nube
+          <small className="muted">{rec.remote ? `a ${rec.remote}` : 'falta "remote" en config.json'}</small>
+        </span>
+        <input type="checkbox" role="switch" checked={rec.enabled} onChange={() => void toggle()} />
+      </label>
+      {rec.enabled && (
+        <p className={rec.motion ? 'rec on' : 'rec'}>{rec.motion ? '● Grabando: hay movimiento' : 'Vigilando…'}</p>
+      )}
+      <p className="muted small">
+        {rec.uploaded} clips subidos{rec.pending ? ` · ${rec.pending} por subir` : ''}
+        {rec.lastUpload ? ` · último ${rec.lastUpload.replace('.mp4', '').replace('T', ' ')}` : ''}
+        {rec.keepDays ? ` · se borran a los ${rec.keepDays} días` : ''}
+      </p>
+      {(rec.error || error) && <p className="error">{rec.error || error}</p>}
+    </section>
   )
 }

@@ -18,6 +18,7 @@ import { existsSync, readFileSync, writeFileSync, createReadStream, statSync } f
 import http from 'node:http'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { createRecorder } from './recorder.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const CONFIG = resolve(process.argv[2] ?? join(HERE, 'config.json'))
@@ -44,6 +45,10 @@ function loadConfig() {
     go2rtcApi: c.go2rtcApi ?? 'http://127.0.0.1:1984',
     webrtcPort: c.webrtcPort ?? 8555,
     webapp: c.webapp ?? join(HERE, '..', 'webapp', 'dist'),
+    // go2rtc vuelve a dar el stream por RTSP, solo en 127.0.0.1, para el grabador: una sola conexión a la cámara.
+    rtspLocal: c.rtspLocal ?? 8554,
+    record: c.record ?? {},
+    raw: c,
   }
   if (!cfg.host && !cfg.source) {
     console.error('Falta "host" (la IP de la cámara) en config.json.')
@@ -52,7 +57,8 @@ function loadConfig() {
   // Sin token cualquiera en la red vería la cámara: se genera uno la primera vez y se guarda.
   if (!cfg.token) {
     cfg.token = randomBytes(18).toString('base64url')
-    writeFileSync(CONFIG, JSON.stringify({ ...c, token: cfg.token }, null, 2) + '\n', { mode: 0o600 })
+    c.token = cfg.token
+    writeFileSync(CONFIG, JSON.stringify(c, null, 2) + '\n', { mode: 0o600 })
     console.log(`Token nuevo guardado en ${CONFIG}`)
   }
   return cfg
@@ -84,11 +90,11 @@ function startGo2rtc() {
     return
   }
   const api = new URL(cfg.go2rtcApi)
-  // JSON es YAML válido: sin dependencias para escribirlo. RTSP de salida apagado: nadie más lo necesita.
+  // JSON es YAML válido: sin dependencias para escribirlo.
   const yaml = JSON.stringify(
     {
       api: { listen: `127.0.0.1:${api.port || 1984}` },
-      rtsp: { listen: '' },
+      rtsp: { listen: `127.0.0.1:${cfg.rtspLocal}` },
       webrtc: { listen: `:${cfg.webrtcPort}` },
       streams: { [STREAM]: source() },
       log: { level: 'warn' },
@@ -465,6 +471,16 @@ const server = http.createServer(async (req, res) => {
       }
       return send(res, 200, { on: tour.on, dwell: tour.dwell, at: tour.at, error: tour.error })
     }
+    if (url.pathname === '/api/record') {
+      if (req.method === 'POST') {
+        const on = Boolean((await readJson(req)).enabled)
+        recorder.setEnabled(on)
+        // Se guarda: al reiniciar el puente sigue como lo dejaste.
+        cfg.raw.record = { ...(cfg.raw.record ?? {}), enabled: on }
+        writeFileSync(CONFIG, JSON.stringify(cfg.raw, null, 2) + '\n', { mode: 0o600 })
+      }
+      return send(res, 200, recorder.status())
+    }
     if (url.pathname === '/api/onvif/retry' && req.method === 'POST') {
       await discover()
       return send(res, 200, { onvif: onvif.state })
@@ -506,6 +522,14 @@ server.on('upgrade', (req, socket, head) => {
 })
 
 startGo2rtc()
+const recorder = createRecorder(
+  {
+    dir: join(HERE, 'recordings'),
+    input: `rtsp://127.0.0.1:${cfg.rtspLocal}/${STREAM}`,
+    ...cfg.record,
+  },
+  (m) => console.log(`grabación: ${m}`),
+)
 void discover()
 // La cámara puede estar apagada al arrancar el puente: se vuelve a buscar cada minuto mientras no aparezca.
 setInterval(() => {

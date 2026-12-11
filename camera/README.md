@@ -16,6 +16,8 @@ Hace:
 - Recorrido: va de una posición guardada a otra cada N segundos. Lo hace el puente, así que sigue con la página
   cerrada. Mover a mano lo detiene.
 - HLS en `/api/stream.m3u8` para la app de Roku.
+- Grabación por movimiento: guarda clips solo cuando algo se mueve, con unos segundos de antes y de después, y los
+  sube a Google Drive (o a otra nube) con rclone. La cámara sigue sin internet: quien sube es esta máquina.
 
 ## En la Mac (hoy)
 
@@ -36,6 +38,67 @@ cámara", pega el token y conecta. Desde el móvil en casa usa `http://<IP-de-la
 Si el navegador muestra el video pero no aparecen las flechas, el puente no encontró ONVIF. Prueba los puertos
 80, 8899, 8000, 2020, 5000 y 6688. Si sabes el puerto, ponlo como `"onvifPort"` en `config.json`. Si la cámara no
 gira (lente fija), es normal que no haya flechas.
+
+## Grabar con movimiento y subir a Google Drive
+
+Necesitas ffmpeg y rclone en la Mac:
+
+```sh
+brew install ffmpeg rclone
+```
+
+**1. Conecta rclone con tu Google Drive** (una sola vez):
+
+```sh
+rclone config
+```
+
+Responde así:
+- `n` (nuevo remoto) → nombre: `drive`
+- Storage: escribe `drive` (Google Drive)
+- `client_id` y `client_secret`: Enter (vacíos)
+- scope: `3` (`drive.file`: rclone solo ve y borra lo que él mismo subió, no el resto de tu Drive)
+- `service_account_file`: Enter → Edit advanced config: `n` → Use web browser: `y`
+- Se abre el navegador: entra con tu cuenta de Google y acepta.
+- Configure as Shared Drive: `n` → `y` para guardar → `q` para salir.
+
+Prueba que funciona:
+
+```sh
+rclone mkdir drive:Camara && rclone lsd drive:
+```
+
+**2. Agrega esto a `config.json`** y reinicia el puente:
+
+```json
+"record": {
+  "enabled": true,
+  "remote": "drive:Camara",
+  "pre": 5,
+  "post": 10,
+  "keepDays": 30
+}
+```
+
+Los clips quedan en `Camara/<fecha>/<fecha>T<hora>.mp4` en tu Drive. También se encienden y apagan desde la webapp
+(tarjeta "Grabación por movimiento"). Opciones:
+
+| Campo | Por defecto | Qué es |
+|---|---|---|
+| `remote` | | Destino de rclone, `drive:Camara` |
+| `pre` / `post` | 5 / 10 | Segundos que se guardan antes y después del movimiento |
+| `maxClip` | 120 | Duración máxima de un clip en segundos (con movimiento seguido, empieza otro) |
+| `sensitivity` | 0.02 | Parte de la imagen que debe cambiar (2 %). Súbelo si graba por nada (árboles, luces), bájalo si no detecta |
+| `keepDays` | 30 | En Drive se borra lo que tenga más días. `0`: no se borra nada |
+| `maxLocalMB` | 2000 | Si no hay internet, los clips esperan aquí; pasado este tamaño se borran los más viejos |
+
+Cómo funciona: un ffmpeg guarda el video en trozos de 2 s sin recomprimir (así hay "antes"), otro saca 2 imágenes
+por segundo en pequeño y el puente las compara. Al terminar el movimiento une los trozos en un MP4 y
+`rclone move` lo sube; la copia local se borra solo si la subida salió bien. Gasta poca CPU porque no recomprime
+el video.
+
+En el mini PC sin pantalla: copia `~/.config/rclone/rclone.conf` de la Mac al mismo sitio en el mini PC (o usa
+`rclone authorize "drive"` en la Mac y pega el resultado en `rclone config` del mini PC).
 
 ### Desde fuera de casa (Tailscale)
 
@@ -68,6 +131,8 @@ de esta carpeta y pon `"go2rtcApi": "http://127.0.0.1:1984"` en la configuració
 | `token` | (se genera) | Token que piden la webapp y la app de Roku |
 | `source` | (se arma) | Fuente de go2rtc completa, si quieres otra cámara o una prueba |
 | `go2rtcApi` | `http://127.0.0.1:1984` | go2rtc al que se conecta |
+| `record` | | Grabación por movimiento (arriba) |
+| `rtspLocal` | 8554 | Puerto RTSP de go2rtc en 127.0.0.1, del que lee el grabador |
 
 ## API (para la webapp y la app de Roku)
 
@@ -84,3 +149,4 @@ Todo bajo `/api/` pide `Authorization: Bearer <token>` o `?token=<token>`.
 | POST | `/api/presets/goto` | `{"token":"1"}` | |
 | POST | `/api/presets/remove` | `{"token":"1"}` | |
 | GET/POST | `/api/tour` | `{"on":true,"dwell":20}` | Recorrido entre posiciones |
+| GET/POST | `/api/record` | `{"enabled":true}` | Grabación por movimiento: estado, encender/apagar |

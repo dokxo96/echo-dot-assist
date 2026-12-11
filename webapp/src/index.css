@@ -114,3 +114,5 @@ button.ghost { background: transparent; }
 .presets li .grow { text-align: left; }
 label.inline { flex-direction: row; align-items: center; gap: 8px; }
 input[type='number'] { width: 80px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); }
+.rec { font-weight: 600; color: var(--muted); }
+.rec.on { color: var(--danger); }

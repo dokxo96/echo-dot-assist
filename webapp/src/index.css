@@ -97,3 +97,20 @@ button.ghost { background: transparent; }
   position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%); background: var(--danger); color: #1b0404;
   padding: 10px 16px; border-radius: 10px; font-weight: 600; max-width: 90vw;
 }
+
+.push { margin-left: auto; }
+.live { grid-column: 1 / -1; }
+.video { background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 16 / 9; display: flex; }
+.video video-stream, .video video { width: 100%; height: 100%; display: block; object-fit: contain; }
+.video video-stream .info { display: none; }
+.pad {
+  display: grid; gap: 8px; justify-content: center;
+  grid-template: '. up .' 56px 'left mid right' 56px '. down .' 56px / 56px 56px 56px;
+}
+.pad button { padding: 0; font-size: 1.2rem; touch-action: none; user-select: none; }
+.presets { display: flex; flex-direction: column; gap: 10px; }
+.presets ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.presets li { display: flex; gap: 6px; }
+.presets li .grow { text-align: left; }
+label.inline { flex-direction: row; align-items: center; gap: 8px; }
+input[type='number'] { width: 80px; padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); }

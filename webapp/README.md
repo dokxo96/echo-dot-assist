@@ -16,6 +16,12 @@ Qué controla (lo que hassmic expone en Home Assistant):
 Encuentra los Echo solo: busca en HA los dispositivos cuyo fabricante es `hassmic` y sus entidades por su
 `unique_id`, así que da igual cómo las hayas renombrado. Con varios Echo aparece un selector arriba.
 
+## Cámara
+
+La sección **Cámara** (botón en la cabecera, o "Ver la cámara" en la pantalla de inicio) muestra la cámara IP en
+vivo, la mueve, guarda posiciones y hace recorridos. No necesita Home Assistant: habla con el puente local de
+[`camera/`](../camera/README.md), que también sirve esta app en `http://<máquina>:8090`.
+
 ## Desarrollo
 
 ```sh

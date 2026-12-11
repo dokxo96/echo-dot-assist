@@ -1,0 +1,516 @@
+#!/usr/bin/env node
+// Puente local para la cámara IP: lo que el navegador no puede hacer solo.
+//
+// - Video: un navegador no reproduce RTSP. go2rtc (github.com/AlexxIT/go2rtc) lo convierte en WebRTC/MSE; este
+//   puente lo arranca con la cámara ya configurada y deja pasar solo su WebSocket de video y sus dos scripts de
+//   reproductor, con un token. La API completa de go2rtc (que permite añadir fuentes "exec:" y por tanto ejecutar
+//   programas) queda en 127.0.0.1 y nunca se expone.
+// - Movimiento: ONVIF es SOAP con autenticación WS-Security y sin CORS; el navegador no puede hablarlo. El puente
+//   lo hace en su nombre (ContinuousMove / Stop).
+// - Sirve también la webapp compilada (../webapp/dist) si existe, para usarla en http://<esta-máquina>:8090 sin
+//   problemas de contenido mixto.
+//
+// Sin dependencias: Node 18+. Corre igual en una Mac (hoy) y en el mini PC de Home Assistant (después).
+//   node bridge.mjs [config.json]
+import { spawn } from 'node:child_process'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
+import { existsSync, readFileSync, writeFileSync, createReadStream, statSync } from 'node:fs'
+import http from 'node:http'
+import { dirname, extname, join, normalize, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const HERE = dirname(fileURLToPath(import.meta.url))
+const CONFIG = resolve(process.argv[2] ?? join(HERE, 'config.json'))
+
+function loadConfig() {
+  if (!existsSync(CONFIG)) {
+    console.error(`No existe ${CONFIG}. Copia config.example.json a config.json y pon los datos de tu cámara.`)
+    process.exit(1)
+  }
+  const c = JSON.parse(readFileSync(CONFIG, 'utf8'))
+  const cfg = {
+    host: c.host,
+    user: c.user ?? 'admin',
+    password: c.password ?? '',
+    rtspPort: c.rtspPort ?? 554,
+    rtspPath: c.rtspPath ?? '/live/ch00_0',
+    // Fuente de go2rtc tal cual; si falta se arma con los datos de arriba. Útil para otras cámaras y pruebas.
+    source: c.source,
+    onvifPorts: c.onvifPort ? [c.onvifPort] : [80, 8899, 8000, 2020, 5000, 6688],
+    listen: c.listen ?? '0.0.0.0',
+    port: c.port ?? 8090,
+    token: c.token,
+    go2rtc: c.go2rtc ?? defaultGo2rtc(),
+    go2rtcApi: c.go2rtcApi ?? 'http://127.0.0.1:1984',
+    webrtcPort: c.webrtcPort ?? 8555,
+    webapp: c.webapp ?? join(HERE, '..', 'webapp', 'dist'),
+  }
+  if (!cfg.host && !cfg.source) {
+    console.error('Falta "host" (la IP de la cámara) en config.json.')
+    process.exit(1)
+  }
+  // Sin token cualquiera en la red vería la cámara: se genera uno la primera vez y se guarda.
+  if (!cfg.token) {
+    cfg.token = randomBytes(18).toString('base64url')
+    writeFileSync(CONFIG, JSON.stringify({ ...c, token: cfg.token }, null, 2) + '\n', { mode: 0o600 })
+    console.log(`Token nuevo guardado en ${CONFIG}`)
+  }
+  return cfg
+}
+
+function defaultGo2rtc() {
+  for (const name of ['go2rtc', 'go2rtc_darwin_arm64', 'go2rtc_darwin_amd64', 'go2rtc_linux_amd64', 'go2rtc_linux_arm64']) {
+    const p = join(HERE, name)
+    if (existsSync(p)) return p
+  }
+  return null // go2rtc ya corriendo aparte (p. ej. el de Home Assistant): se usa go2rtcApi
+}
+
+const cfg = loadConfig()
+const STREAM = 'cam'
+
+// ---------------------------------------------------------------------------------------------------------------
+// go2rtc
+
+function source() {
+  if (cfg.source) return cfg.source
+  const auth = `${encodeURIComponent(cfg.user)}:${encodeURIComponent(cfg.password)}@`
+  return `rtsp://${auth}${cfg.host}:${cfg.rtspPort}${cfg.rtspPath}`
+}
+
+function startGo2rtc() {
+  if (!cfg.go2rtc) {
+    console.log(`go2rtc: uso el que ya corre en ${cfg.go2rtcApi} (debe tener un stream "${STREAM}")`)
+    return
+  }
+  const api = new URL(cfg.go2rtcApi)
+  // JSON es YAML válido: sin dependencias para escribirlo. RTSP de salida apagado: nadie más lo necesita.
+  const yaml = JSON.stringify(
+    {
+      api: { listen: `127.0.0.1:${api.port || 1984}` },
+      rtsp: { listen: '' },
+      webrtc: { listen: `:${cfg.webrtcPort}` },
+      streams: { [STREAM]: source() },
+      log: { level: 'warn' },
+    },
+    null,
+    2,
+  )
+  const file = join(HERE, '.go2rtc.yaml')
+  writeFileSync(file, yaml, { mode: 0o600 })
+  const run = () => {
+    const p = spawn(cfg.go2rtc, ['-c', file], { stdio: ['ignore', 'inherit', 'inherit'] })
+    p.on('exit', (code) => {
+      console.error(`go2rtc terminó (${code}); lo reinicio en 3 s`)
+      setTimeout(run, 3000)
+    })
+    process.on('exit', () => p.kill())
+  }
+  run()
+  console.log(`go2rtc: ${cfg.go2rtc}`)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// ONVIF (solo lo necesario para mover la cámara)
+
+const onvif = { state: 'buscando', port: null, ptz: null, profile: null, offset: 0, error: '' }
+
+function soap(body, auth) {
+  let header = ''
+  if (auth) {
+    const nonce = randomBytes(16)
+    // Muchas cámaras rechazan un Created fuera de su reloj, y sin internet su reloj se desfasa: se usa la hora
+    // de la cámara (GetSystemDateAndTime, que no pide clave).
+    const created = new Date(Date.now() + onvif.offset).toISOString().replace(/\.\d+Z$/, 'Z')
+    const digest = createHash('sha1')
+      .update(Buffer.concat([nonce, Buffer.from(created), Buffer.from(cfg.password)]))
+      .digest('base64')
+    header =
+      `<s:Header><Security s:mustUnderstand="1" xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-secext-1.0.xsd">` +
+      `<UsernameToken><Username>${xml(cfg.user)}</Username>` +
+      `<Password Type="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest">${digest}</Password>` +
+      `<Nonce EncodingType="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary">${nonce.toString('base64')}</Nonce>` +
+      `<Created xmlns="http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd">${created}</Created>` +
+      `</UsernameToken></Security></s:Header>`
+  }
+  return `<?xml version="1.0" encoding="UTF-8"?><s:Envelope xmlns:s="http://www.w3.org/2003/05/soap-envelope">${header}<s:Body>${body}</s:Body></s:Envelope>`
+}
+
+function xml(s) {
+  return String(s).replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`)
+}
+
+async function post(url, body, auth = true) {
+  const r = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/soap+xml; charset=utf-8' },
+    body: soap(body, auth),
+    signal: AbortSignal.timeout(4000),
+  })
+  const text = await r.text()
+  if (!r.ok) {
+    const reason = text.match(/<[^>]*Text[^>]*>([^<]+)</)?.[1] ?? `HTTP ${r.status}`
+    throw new Error(reason)
+  }
+  return text
+}
+
+const tag = (text, name) => text.match(new RegExp(`<(?:\\w+:)?${name}>([^<]*)</`))?.[1]
+
+async function discover() {
+  if (!cfg.host) {
+    onvif.state = 'sin-onvif'
+    return
+  }
+  for (const port of cfg.onvifPorts) {
+    const device = `http://${cfg.host}:${port}/onvif/device_service`
+    try {
+      const t = await post(device, '<GetSystemDateAndTime xmlns="http://www.onvif.org/ver10/device/wsdl"/>', false)
+      const utc = t.match(/UTCDateTime>([\s\S]*?)<\/(?:\w+:)?UTCDateTime/)?.[1]
+      if (utc) {
+        const n = (k) => Number(tag(utc, k))
+        const cam = Date.UTC(n('Year'), n('Month') - 1, n('Day'), n('Hour'), n('Minute'), n('Second'))
+        if (!Number.isNaN(cam)) onvif.offset = cam - Date.now()
+      }
+      const caps = await post(
+        device,
+        '<GetCapabilities xmlns="http://www.onvif.org/ver10/device/wsdl"><Category>All</Category></GetCapabilities>',
+      )
+      onvif.port = port
+      const block = (name) => caps.match(new RegExp(`<(?:\\w+:)?${name}>([\\s\\S]*?)</(?:\\w+:)?${name}>`))?.[1]
+      const ptz = block('PTZ') && tag(block('PTZ'), 'XAddr')
+      const media = block('Media') && tag(block('Media'), 'XAddr')
+      if (!ptz || !media) {
+        onvif.state = 'sin-ptz'
+        console.log(`ONVIF en el puerto ${port}, sin PTZ: la cámara no se mueve o no lo anuncia`)
+        return
+      }
+      const profiles = await post(fixHost(media), '<GetProfiles xmlns="http://www.onvif.org/ver10/media/wsdl"/>')
+      onvif.profile = profiles.match(/Profiles[^>]*token="([^"]+)"/)?.[1]
+      onvif.ptz = fixHost(ptz)
+      onvif.state = onvif.profile ? 'ptz' : 'sin-ptz'
+      console.log(`ONVIF en el puerto ${port}: ${onvif.state === 'ptz' ? 'movimiento disponible' : 'sin perfil'}`)
+      return
+    } catch (e) {
+      onvif.error = `${port}: ${e.message}`
+    }
+  }
+  onvif.state = 'sin-onvif'
+  console.log(`ONVIF no encontrado (${cfg.onvifPorts.join(', ')}). Último error: ${onvif.error}`)
+}
+
+// Hay cámaras que anuncian XAddr con otra IP (la de fábrica) o "localhost": se usa siempre la que configuraste.
+function fixHost(addr) {
+  const u = new URL(addr)
+  u.hostname = cfg.host
+  return u.toString()
+}
+
+let stopTimer
+async function move(x, y, zoom = 0) {
+  const clamp = (v) => Math.max(-1, Math.min(1, Number(v) || 0))
+  await post(
+    onvif.ptz,
+    `<ContinuousMove xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken>` +
+      `<Velocity><PanTilt x="${clamp(x)}" y="${clamp(y)}" xmlns="http://www.onvif.org/ver10/schema"/>` +
+      (zoom ? `<Zoom x="${clamp(zoom)}" xmlns="http://www.onvif.org/ver10/schema"/>` : '') +
+      `</Velocity></ContinuousMove>`,
+  )
+  // Si el navegador se cierra con el botón apretado, la cámara no debe girar para siempre.
+  clearTimeout(stopTimer)
+  stopTimer = setTimeout(() => stop().catch(() => {}), 3000)
+}
+
+async function stop() {
+  clearTimeout(stopTimer)
+  await post(
+    onvif.ptz,
+    `<Stop xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken>` +
+      `<PanTilt>true</PanTilt><Zoom>true</Zoom></Stop>`,
+  )
+}
+
+// Posiciones guardadas: las presets de ONVIF viven en la cámara, así sobreviven a reinicios del puente.
+async function presets() {
+  const t = await post(
+    onvif.ptz,
+    `<GetPresets xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken></GetPresets>`,
+  )
+  const out = []
+  for (const m of t.matchAll(/<(?:\w+:)?Preset\b([^>]*)>([\s\S]*?)<\/(?:\w+:)?Preset>/g)) {
+    const token = m[1].match(/token="([^"]+)"/)?.[1]
+    if (token) out.push({ token, name: tag(m[2], 'Name') || token })
+  }
+  return out
+}
+
+async function gotoPreset(token) {
+  clearTimeout(stopTimer)
+  await post(
+    onvif.ptz,
+    `<GotoPreset xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken>` +
+      `<PresetToken>${xml(token)}</PresetToken></GotoPreset>`,
+  )
+}
+
+async function savePreset(name) {
+  const t = await post(
+    onvif.ptz,
+    `<SetPreset xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken>` +
+      `<PresetName>${xml(String(name).slice(0, 40))}</PresetName></SetPreset>`,
+  )
+  return tag(t, 'PresetToken')
+}
+
+async function removePreset(token) {
+  await post(
+    onvif.ptz,
+    `<RemovePreset xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken>` +
+      `<PresetToken>${xml(token)}</PresetToken></RemovePreset>`,
+  )
+}
+
+// Recorrido: el puente va de una posición a otra él solo, con el navegador cerrado o abierto. Mover a mano lo para.
+const tour = { on: false, dwell: 20, index: 0, at: null, timer: null, error: '' }
+
+function tourStop() {
+  tour.on = false
+  tour.at = null
+  clearTimeout(tour.timer)
+}
+
+async function tourStep() {
+  if (!tour.on) return
+  try {
+    const list = await presets()
+    if (list.length < 2) throw new Error('hacen falta al menos 2 posiciones guardadas')
+    const p = list[tour.index % list.length]
+    tour.index = (tour.index + 1) % list.length
+    await gotoPreset(p.token)
+    tour.at = p.name
+    tour.error = ''
+  } catch (e) {
+    tour.error = e.message
+    tourStop()
+    return
+  }
+  tour.timer = setTimeout(tourStep, tour.dwell * 1000)
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// HTTP
+
+const CORS = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  // Chrome pide esto antes de dejar que una página pública hable con una IP de la red local.
+  'Access-Control-Allow-Private-Network': 'true',
+}
+
+function authorized(req, url) {
+  const given = (req.headers.authorization ?? '').replace(/^Bearer\s+/i, '') || url.searchParams.get('token') || ''
+  const a = Buffer.from(given)
+  const b = Buffer.from(cfg.token)
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
+function send(res, code, body, headers = {}) {
+  const json = typeof body !== 'string'
+  res.writeHead(code, {
+    ...CORS,
+    'Content-Type': json ? 'application/json' : 'text/plain; charset=utf-8',
+    'Cache-Control': 'no-store',
+    ...headers,
+  })
+  res.end(json ? JSON.stringify(body) : body)
+}
+
+// go2rtc sin token solo para sus dos scripts del reproductor (públicos, iguales en cualquier go2rtc).
+function proxy(req, res, path) {
+  const up = http.get(new URL(path, cfg.go2rtcApi), (r) => {
+    res.writeHead(r.statusCode ?? 502, {
+      ...CORS,
+      'Content-Type': r.headers['content-type'] ?? 'application/octet-stream',
+      'Cache-Control': 'no-store',
+    })
+    r.pipe(res)
+  })
+  up.on('error', () => send(res, 502, 'go2rtc no responde'))
+}
+
+// HLS (para la app de Roku, que solo reproduce HLS): las listas de go2rtc apuntan a sus segmentos con rutas
+// relativas, que pierden el ?token=. Se reescriben para llevarlo. Solo /api/stream.m3u8 y /api/hls/* de go2rtc.
+function hls(req, res, url) {
+  const path = url.pathname === '/api/stream.m3u8' ? `/api/stream.m3u8?src=${STREAM}&mp4` : url.pathname + url.search
+  const up = http.get(new URL(path, cfg.go2rtcApi), (r) => {
+    const type = r.headers['content-type'] ?? ''
+    if (!/mpegurl/i.test(type) && !url.pathname.endsWith('.m3u8')) {
+      res.writeHead(r.statusCode ?? 502, { ...CORS, 'Content-Type': type || 'application/octet-stream' })
+      return r.pipe(res)
+    }
+    let text = ''
+    r.setEncoding('utf8')
+    r.on('data', (d) => (text += d))
+    r.on('end', () => {
+      const tok = (u) => u + (u.includes('?') ? '&' : '?') + 'token=' + encodeURIComponent(cfg.token)
+      text = text
+        .split('\n')
+        .map((l) => (l && !l.startsWith('#') ? tok(l) : l.replace(/URI="([^"]+)"/, (_, u) => `URI="${tok(u)}"`)))
+        .join('\n')
+      send(res, r.statusCode ?? 502, text, { 'Content-Type': 'application/vnd.apple.mpegurl' })
+    })
+  })
+  up.on('error', () => send(res, 502, 'go2rtc no responde'))
+}
+
+function readJson(req) {
+  return new Promise((ok, fail) => {
+    let s = ''
+    req.on('data', (d) => {
+      s += d
+      if (s.length > 4096) req.destroy()
+    })
+    req.on('end', () => {
+      try {
+        ok(s ? JSON.parse(s) : {})
+      } catch (e) {
+        fail(e)
+      }
+    })
+  })
+}
+
+const TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript',
+  '.css': 'text/css',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.json': 'application/json',
+  '.ico': 'image/x-icon',
+}
+
+function serveWebapp(res, pathname) {
+  const root = resolve(cfg.webapp)
+  let file = normalize(join(root, decodeURIComponent(pathname)))
+  if (!file.startsWith(root)) return send(res, 404, 'no')
+  if (!existsSync(file) || statSync(file).isDirectory()) file = join(root, 'index.html')
+  if (!existsSync(file)) {
+    return send(res, 200, 'Puente de cámara funcionando. Compila la webapp (cd webapp && npm run build) para usarla aquí.')
+  }
+  res.writeHead(200, { 'Content-Type': TYPES[extname(file)] ?? 'application/octet-stream' })
+  createReadStream(file).pipe(res)
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url ?? '/', 'http://x')
+  if (req.method === 'OPTIONS') return send(res, 204, '')
+  if (url.pathname === '/video-rtc.js' || url.pathname === '/video-stream.js') return proxy(req, res, url.pathname)
+  if (!url.pathname.startsWith('/api/')) return serveWebapp(res, url.pathname)
+  if (!authorized(req, url)) return send(res, 401, { error: 'token incorrecto' })
+
+  try {
+    if (url.pathname === '/api/status') {
+      return send(res, 200, {
+        stream: STREAM,
+        camera: cfg.host ?? null,
+        ptz: onvif.state === 'ptz',
+        onvif: onvif.state,
+        onvifPort: onvif.port,
+      })
+    }
+    if (url.pathname === '/api/ptz' && req.method === 'POST') {
+      if (onvif.state !== 'ptz') return send(res, 409, { error: 'la cámara no ofrece movimiento por ONVIF' })
+      const b = await readJson(req)
+      tourStop()
+      if (b.stop) await stop()
+      else await move(b.x, b.y, b.zoom)
+      return send(res, 200, { ok: true })
+    }
+    if (url.pathname === '/api/stream.m3u8' || url.pathname.startsWith('/api/hls/')) {
+      url.searchParams.delete('token')
+      return hls(req, res, url)
+    }
+    if (url.pathname.startsWith('/api/presets') || url.pathname === '/api/tour') {
+      if (onvif.state !== 'ptz') return send(res, 409, { error: 'la cámara no ofrece movimiento por ONVIF' })
+    }
+    if (url.pathname === '/api/presets' && req.method === 'GET') return send(res, 200, await presets())
+    if (url.pathname === '/api/presets' && req.method === 'POST') {
+      const b = await readJson(req)
+      if (!b.name) return send(res, 400, { error: 'falta el nombre' })
+      return send(res, 200, { token: await savePreset(b.name) })
+    }
+    if (url.pathname === '/api/presets/goto' && req.method === 'POST') {
+      tourStop()
+      await gotoPreset((await readJson(req)).token)
+      return send(res, 200, { ok: true })
+    }
+    if (url.pathname === '/api/presets/remove' && req.method === 'POST') {
+      await removePreset((await readJson(req)).token)
+      return send(res, 200, { ok: true })
+    }
+    if (url.pathname === '/api/tour') {
+      if (req.method === 'POST') {
+        const b = await readJson(req)
+        tourStop()
+        if (b.dwell) tour.dwell = Math.max(5, Math.min(600, Number(b.dwell) || 20))
+        if (b.on) {
+          tour.on = true
+          tour.index = 0
+          await tourStep()
+        }
+      }
+      return send(res, 200, { on: tour.on, dwell: tour.dwell, at: tour.at, error: tour.error })
+    }
+    if (url.pathname === '/api/onvif/retry' && req.method === 'POST') {
+      await discover()
+      return send(res, 200, { onvif: onvif.state })
+    }
+    send(res, 404, { error: 'no existe' })
+  } catch (e) {
+    send(res, 502, { error: e.message })
+  }
+})
+
+// El video: solo el WebSocket de go2rtc para el stream de la cámara, con token.
+server.on('upgrade', (req, socket, head) => {
+  const url = new URL(req.url ?? '/', 'http://x')
+  if (url.pathname !== '/api/ws' || !authorized(req, url)) {
+    socket.end('HTTP/1.1 401 Unauthorized\r\n\r\n')
+    return
+  }
+  const target = new URL(`/api/ws?src=${STREAM}`, cfg.go2rtcApi)
+  const up = http.request(target, {
+    headers: { ...req.headers, host: target.host, origin: cfg.go2rtcApi },
+  })
+  up.on('upgrade', (r, upSocket, upHead) => {
+    const lines = [`HTTP/1.1 101 Switching Protocols`]
+    for (let i = 0; i < r.rawHeaders.length; i += 2) lines.push(`${r.rawHeaders[i]}: ${r.rawHeaders[i + 1]}`)
+    socket.write(lines.join('\r\n') + '\r\n\r\n')
+    if (upHead?.length) socket.write(upHead)
+    if (head?.length) upSocket.write(head)
+    upSocket.pipe(socket).pipe(upSocket)
+    const close = () => {
+      socket.destroy()
+      upSocket.destroy()
+    }
+    socket.on('error', close)
+    upSocket.on('error', close)
+  })
+  up.on('response', () => socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'))
+  up.on('error', () => socket.end('HTTP/1.1 502 Bad Gateway\r\n\r\n'))
+  up.end()
+})
+
+startGo2rtc()
+void discover()
+// La cámara puede estar apagada al arrancar el puente: se vuelve a buscar cada minuto mientras no aparezca.
+setInterval(() => {
+  if (onvif.state === 'sin-onvif') void discover()
+}, 60_000)
+server.listen(cfg.port, cfg.listen, () => {
+  console.log(`Puente de cámara en http://${cfg.listen === '0.0.0.0' ? 'localhost' : cfg.listen}:${cfg.port}`)
+  console.log(`Token: ${cfg.token}`)
+})
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0))

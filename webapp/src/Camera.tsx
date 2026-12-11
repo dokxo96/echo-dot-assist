@@ -1,0 +1,388 @@
+// La cámara IP, a través del puente local (camera/bridge.mjs): video de go2rtc (WebRTC o MSE) y movimiento por
+// ONVIF. No pasa por Home Assistant: funciona aunque todavía no lo tengas.
+import { useEffect, useRef, useState } from 'react'
+
+const STORE = 'echo-control-camera'
+
+interface Bridge {
+  url: string
+  token: string
+}
+
+function loadBridge(): Bridge | null {
+  try {
+    return JSON.parse(localStorage.getItem(STORE) ?? 'null')
+  } catch {
+    return null
+  }
+}
+
+function saveBridge(b: Bridge | null) {
+  if (b) localStorage.setItem(STORE, JSON.stringify(b))
+  else localStorage.removeItem(STORE)
+}
+
+interface Status {
+  camera: string | null
+  ptz: boolean
+  onvif: string
+}
+
+const base = (b: Bridge) => b.url.replace(/\/+$/, '')
+
+async function api<T>(b: Bridge, path: string, body?: object): Promise<T> {
+  const r = await fetch(base(b) + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { Authorization: `Bearer ${b.token}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  })
+  const data = await r.json().catch(() => ({}))
+  if (!r.ok) throw new Error(data.error ?? `HTTP ${r.status}`)
+  return data as T
+}
+
+export function CameraPage({ onBack }: { onBack?: () => void }) {
+  const [bridge, setBridge] = useState<Bridge | null>(loadBridge)
+  const [status, setStatus] = useState<Status | null>(null)
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+
+  async function connect(b: Bridge) {
+    setBusy(true)
+    setError('')
+    try {
+      setStatus(await api<Status>(b, '/api/status'))
+      setBridge(b)
+      saveBridge(b)
+    } catch (e) {
+      const m = (e as Error).message
+      setError(m === 'Failed to fetch' ? 'No llego al puente. ¿Está corriendo y la URL es correcta?' : m)
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  useEffect(() => {
+    if (bridge) void connect(bridge)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  function forget() {
+    saveBridge(null)
+    setBridge(null)
+    setStatus(null)
+  }
+
+  const header = (
+    <header className="top">
+      <div className="brand">
+        <span className="dot" /> Cámara
+      </div>
+      <div className="row push">
+        {onBack && (
+          <button className="ghost" onClick={onBack}>
+            Echo
+          </button>
+        )}
+        {status && (
+          <button className="ghost" onClick={forget}>
+            Salir
+          </button>
+        )}
+      </div>
+    </header>
+  )
+
+  if (!bridge || !status) {
+    return (
+      <div className="app narrow">
+        {header}
+        <BridgeForm initial={bridge} busy={busy} error={error} onSubmit={connect} />
+      </div>
+    )
+  }
+
+  return (
+    <div className="app">
+      {header}
+      <main className="grid">
+        <Live bridge={bridge} />
+        <section className="card">
+          <h2>Movimiento</h2>
+          {status.ptz ? (
+            <>
+              <Pad bridge={bridge} onError={setError} />
+              <Presets bridge={bridge} onError={setError} />
+            </>
+          ) : (
+            <p className="muted small">
+              {status.onvif === 'buscando'
+                ? 'Buscando ONVIF en la cámara…'
+                : status.onvif === 'sin-ptz'
+                  ? 'La cámara responde por ONVIF pero no ofrece movimiento.'
+                  : 'No encontré ONVIF en la cámara: solo video. Pon "onvifPort" en config.json si sabes su puerto.'}
+            </p>
+          )}
+          {error && <p className="error">{error}</p>}
+          <p className="muted small">Cámara {status.camera ?? '(fuente propia)'}</p>
+        </section>
+      </main>
+    </div>
+  )
+}
+
+function BridgeForm(props: {
+  initial: Bridge | null
+  busy: boolean
+  error: string
+  onSubmit: (b: Bridge) => void
+}) {
+  // Servida por el propio puente, la URL es la de esta página.
+  const guess = location.port === '8090' ? location.origin : ''
+  const [url, setUrl] = useState(props.initial?.url ?? guess)
+  const [token, setToken] = useState(props.initial?.token ?? '')
+  const insecure = location.protocol === 'https:' && url.startsWith('http://')
+
+  return (
+    <form
+      className="card login"
+      onSubmit={(e) => {
+        e.preventDefault()
+        props.onSubmit({ url: url.trim(), token: token.trim() })
+      }}
+    >
+      <p className="muted">
+        Conecta con el puente de la cámara (<code>camera/bridge.mjs</code>) que corre en tu Mac o en el mini PC.
+      </p>
+      <label>
+        URL del puente
+        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="http://192.168.100.20:8090" required />
+      </label>
+      {insecure && (
+        <p className="warn">
+          Esta página es https y el navegador bloqueará una URL http://. Abre la app desde el propio puente
+          (http://…:8090) o usa la dirección https de <code>tailscale serve</code>.
+        </p>
+      )}
+      <label>
+        Token
+        <input
+          type="password"
+          value={token}
+          onChange={(e) => setToken(e.target.value)}
+          placeholder="El que imprime el puente al arrancar"
+          required
+        />
+      </label>
+      {props.error && <p className="error">{props.error}</p>}
+      <button className="primary" disabled={props.busy}>
+        {props.busy ? 'Conectando…' : 'Conectar'}
+      </button>
+    </form>
+  )
+}
+
+// <video-stream> es el reproductor de go2rtc: intenta WebRTC y cae a MSE. Se carga del puente, así siempre
+// coincide con la versión de go2rtc que sirve el video.
+function Live({ bridge }: { bridge: Bridge }) {
+  const box = useRef<HTMLDivElement>(null)
+  const [error, setError] = useState('')
+
+  useEffect(() => {
+    let el: HTMLElement | null = null
+    let gone = false
+    import(/* @vite-ignore */ `${base(bridge)}/video-stream.js`)
+      .then(() => {
+        if (gone || !box.current) return
+        el = document.createElement('video-stream')
+        // Propiedades, no atributos: VideoRTC no lee atributos. WebRTC primero (menos retraso) y si no conecta
+        // (puertos UDP cerrados, fuera de casa) MSE, que va por el mismo WebSocket.
+        const player = el as HTMLElement & { src: string; mode: string }
+        player.mode = 'webrtc,mse'
+        player.src = `${base(bridge)}/api/ws?token=${encodeURIComponent(bridge.token)}`
+        box.current.appendChild(el)
+      })
+      .catch(() => setError('No pude cargar el reproductor de go2rtc desde el puente.'))
+    return () => {
+      gone = true
+      el?.remove()
+    }
+  }, [bridge])
+
+  function photo() {
+    const v = box.current?.querySelector('video')
+    if (!v || !v.videoWidth) return
+    const c = document.createElement('canvas')
+    c.width = v.videoWidth
+    c.height = v.videoHeight
+    c.getContext('2d')!.drawImage(v, 0, 0)
+    const a = document.createElement('a')
+    a.href = c.toDataURL('image/jpeg', 0.92)
+    a.download = `camara-${new Date().toISOString().replace(/[:.]/g, '-')}.jpg`
+    a.click()
+  }
+
+  return (
+    <section className="card live">
+      <div className="video" ref={box} />
+      {error && <p className="error">{error}</p>}
+      <div className="row">
+        <button onClick={photo}>Foto</button>
+        <button className="ghost" onClick={() => box.current?.requestFullscreen?.()}>
+          Pantalla completa
+        </button>
+      </div>
+    </section>
+  )
+}
+
+// Mantener apretado mueve; soltar detiene. El puente detiene solo a los 3 s por si se pierde el "soltar".
+function Pad({ bridge, onError }: { bridge: Bridge; onError: (m: string) => void }) {
+  const send = (body: object) => api(bridge, '/api/ptz', body).then(() => onError('')).catch((e) => onError(e.message))
+  const dir = (label: string, x: number, y: number, area: string) => (
+    <button
+      style={{ gridArea: area }}
+      aria-label={label}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId)
+        void send({ x, y })
+      }}
+      onPointerUp={() => void send({ stop: true })}
+      onPointerCancel={() => void send({ stop: true })}
+      onContextMenu={(e) => e.preventDefault()}
+    >
+      {label === 'Arriba' ? '▲' : label === 'Abajo' ? '▼' : label === 'Izquierda' ? '◀' : '▶'}
+    </button>
+  )
+  return (
+    <div className="pad">
+      {dir('Arriba', 0, 0.5, 'up')}
+      {dir('Izquierda', -0.5, 0, 'left')}
+      <button style={{ gridArea: 'mid' }} className="ghost" onClick={() => void send({ stop: true })}>
+        ■
+      </button>
+      {dir('Derecha', 0.5, 0, 'right')}
+      {dir('Abajo', 0, -0.5, 'down')}
+    </div>
+  )
+}
+
+interface Preset {
+  token: string
+  name: string
+}
+
+interface Tour {
+  on: boolean
+  dwell: number
+  at: string | null
+  error: string
+}
+
+// Posiciones guardadas en la cámara (ONVIF) y el recorrido entre ellas, que corre en el puente.
+function Presets({ bridge, onError }: { bridge: Bridge; onError: (m: string) => void }) {
+  const [list, setList] = useState<Preset[]>([])
+  const [tour, setTour] = useState<Tour | null>(null)
+  const [name, setName] = useState('')
+  const [dwell, setDwell] = useState(20)
+
+  const run = async <T,>(p: Promise<T>) => {
+    try {
+      const r = await p
+      onError('')
+      return r
+    } catch (e) {
+      onError((e as Error).message)
+    }
+  }
+  const refresh = async () => {
+    const l = await run(api<Preset[]>(bridge, '/api/presets'))
+    if (l) setList(l)
+    const t = await run(api<Tour>(bridge, '/api/tour'))
+    if (t) {
+      setTour(t)
+      if (t.error) onError(`Recorrido detenido: ${t.error}`)
+    }
+  }
+
+  useEffect(() => {
+    void refresh()
+    const id = setInterval(() => {
+      void api<Tour>(bridge, '/api/tour').then(setTour, () => {})
+    }, 5000)
+    return () => clearInterval(id)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bridge])
+
+  return (
+    <div className="presets">
+      <h2>Posiciones guardadas</h2>
+      {list.length === 0 && <p className="muted small">Mueve la cámara y guarda la posición con un nombre.</p>}
+      <ul>
+        {list.map((p) => (
+          <li key={p.token}>
+            <button
+              className={tour?.on && tour.at === p.name ? 'grow primary' : 'grow'}
+              onClick={() => void run(api(bridge, '/api/presets/goto', { token: p.token })).then(refresh)}
+            >
+              {p.name}
+            </button>
+            <button
+              className="ghost"
+              aria-label={`Borrar ${p.name}`}
+              onClick={() =>
+                confirm(`¿Borrar "${p.name}"?`) &&
+                void run(api(bridge, '/api/presets/remove', { token: p.token })).then(refresh)
+              }
+            >
+              ✕
+            </button>
+          </li>
+        ))}
+      </ul>
+      <form
+        className="row"
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (!name.trim()) return
+          void run(api(bridge, '/api/presets', { name: name.trim() })).then(() => {
+            setName('')
+            void refresh()
+          })
+        }}
+      >
+        <input className="grow" value={name} onChange={(e) => setName(e.target.value)} placeholder="Puerta, patio…" />
+        <button>Guardar aquí</button>
+      </form>
+
+      <h2>Recorrido</h2>
+      <div className="row">
+        <label className="grow inline">
+          Cada
+          <input
+            type="number"
+            min={5}
+            max={600}
+            value={dwell}
+            onChange={(e) => setDwell(Number(e.target.value))}
+          />
+          s
+        </label>
+        <button
+          className={tour?.on ? 'primary' : ''}
+          disabled={!tour?.on && list.length < 2}
+          onClick={() => void run(api<Tour>(bridge, '/api/tour', { on: !tour?.on, dwell })).then((t) => t && setTour(t))}
+        >
+          {tour?.on ? 'Detener' : 'Iniciar'}
+        </button>
+      </div>
+      <p className="muted small">
+        {tour?.on
+          ? `Recorriendo · ahora en ${tour.at ?? '…'} · sigue aunque cierres la página`
+          : list.length < 2
+            ? 'Guarda al menos 2 posiciones para el recorrido.'
+            : 'Va de una posición a otra en orden. Mover a mano lo detiene.'}
+      </p>
+    </div>
+  )
+}

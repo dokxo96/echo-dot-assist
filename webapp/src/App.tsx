@@ -9,8 +9,10 @@ import {
   type HassEntities,
 } from './ha'
 import { Controls } from './Controls'
+import { CameraPage } from './Camera'
 
 const STORE = 'echo-control'
+const VIEW = 'echo-control-view'
 
 interface Saved {
   url: string
@@ -40,6 +42,11 @@ export default function App() {
   const [states, setStates] = useState<HassEntities>({})
   const [online, setOnline] = useState(true)
   const tried = useRef(false)
+  const [view, setView] = useState(() => localStorage.getItem(VIEW) ?? 'echo')
+  const show = (v: string) => {
+    localStorage.setItem(VIEW, v)
+    setView(v)
+  }
 
   async function start(s: Saved) {
     setBusy(true)
@@ -61,7 +68,7 @@ export default function App() {
   }
 
   useEffect(() => {
-    if (saved && !tried.current) {
+    if (view !== 'camera' && saved && !tried.current) {
       tried.current = true
       void start(saved)
     }
@@ -77,8 +84,22 @@ export default function App() {
     setSaved(null)
   }
 
+  if (view === 'camera') {
+    return (
+      <CameraPage
+        onBack={() => {
+          show('echo')
+          if (saved && !conn && !tried.current) {
+            tried.current = true
+            void start(saved)
+          }
+        }}
+      />
+    )
+  }
+
   if (!conn || !echos) {
-    return <Login initial={saved} busy={busy} error={error} onSubmit={start} />
+    return <Login initial={saved} busy={busy} error={error} onSubmit={start} onCamera={() => show('camera')} />
   }
 
   const current = echos.find((e) => e.deviceId === saved?.echo) ?? echos[0]
@@ -103,6 +124,9 @@ export default function App() {
             ))}
           </select>
         )}
+        <button className="ghost" onClick={() => show('camera')}>
+          Cámara
+        </button>
         <button className="ghost" onClick={logout}>
           Salir
         </button>
@@ -128,6 +152,7 @@ function Login(props: {
   busy: boolean
   error: string
   onSubmit: (s: Saved) => void
+  onCamera: () => void
 }) {
   const [url, setUrl] = useState(props.initial?.url ?? '')
   const [token, setToken] = useState(props.initial?.token ?? '')
@@ -178,6 +203,9 @@ function Login(props: {
           {props.busy ? 'Conectando…' : 'Conectar'}
         </button>
         <p className="muted small">El token se guarda solo en este navegador; no pasa por ningún servidor.</p>
+        <button type="button" className="ghost" onClick={props.onCamera}>
+          Ver la cámara (sin Home Assistant)
+        </button>
       </form>
     </div>
   )

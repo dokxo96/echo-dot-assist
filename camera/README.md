@@ -10,10 +10,13 @@ Todo pasa por un solo puerto (8090), con token. La API de go2rtc se queda en 127
 programas y no debe salir de esta máquina.
 
 Hace:
-- Video en vivo: WebRTC (menos retraso) o MSE si WebRTC no conecta. Botones de foto y pantalla completa.
+- Video en vivo: WebRTC (menos retraso) o MSE si WebRTC no conecta. Botones de foto y pantalla completa. Zoom
+  digital (pellizcar y arrastrar, botones +/−, doble toque para volver a 1x): es solo de la pantalla, la grabación
+  no cambia.
 - Mover (pan/tilt): mantener apretada una flecha mueve la cámara y soltarla la detiene.
-- Posiciones guardadas: se guardan en la propia cámara (presets ONVIF) con un nombre.
-- Recorrido: va de una posición guardada a otra cada N segundos. Lo hace el puente, así que sigue con la página
+- Posiciones guardadas: en la propia cámara (presets ONVIF) si los acepta; si no (la CAM720), en el puente como
+  `pos:x,y`. La lista y su orden están en config.json "positions": se pueden reordenar, renombrar y borrar.
+- Recorrido: va de una posición guardada a otra, en el orden de la lista, cada N segundos. Lo hace el puente, así que sigue con la página
   cerrada. Mover a mano lo detiene.
 - HLS en `/api/stream.m3u8` para la app de Roku.
 - Grabación por movimiento: guarda clips solo cuando algo se mueve, con unos segundos de antes y de después, y los

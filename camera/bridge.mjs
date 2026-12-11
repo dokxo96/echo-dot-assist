@@ -358,6 +358,74 @@ async function removePreset(token) {
   )
 }
 
+// Posiciones del puente, en el orden del recorrido: [{ token, name }] en config.json "positions". El token es el
+// de una posición guardada en la cámara o "pos:x,y" cuando la cámara no guarda posiciones (la CAM720 contesta
+// ActionNotSupported a SetPreset). Las que tenga la cámara y la lista no, se añaden al final, salvo las que se
+// borraron aquí y la cámara no quiso borrar ("positionsHidden").
+const saveCfg = () => writeFileSync(CONFIG, JSON.stringify(cfg.raw, null, 2) + '\n', { mode: 0o600 })
+async function positions() {
+  const own = Array.isArray(cfg.raw.positions) ? cfg.raw.positions.filter((p) => p?.token && p?.name) : []
+  let cam = null
+  try {
+    cam = await presets()
+  } catch {} // sin GetPresets: solo las del puente
+  const list = cam ? own.filter((p) => p.token.startsWith('pos:') || cam.some((c) => c.token === p.token)) : [...own]
+  const hidden = cfg.raw.positionsHidden ?? []
+  for (const c of cam ?? [])
+    if (!hidden.includes(c.token) && !list.some((p) => p.token === c.token)) list.push({ token: c.token, name: c.name })
+  if (JSON.stringify(list) !== JSON.stringify(cfg.raw.positions ?? [])) {
+    cfg.raw.positions = list
+    saveCfg()
+  }
+  return list
+}
+
+async function savePosition(name) {
+  name = String(name).trim().slice(0, 40)
+  let token = ''
+  try {
+    token = await savePreset(name)
+  } catch (e) {
+    console.error(`posición "${name}": la cámara no la guarda (${e.message}); la guarda el puente`)
+  }
+  if (!token) {
+    const st = await limits.status()
+    if (st.mode === 'probar') throw new Error('mueve la cámara una vez con las flechas y vuelve a guardar')
+    const r = (v) => Math.round(v * 1000) / 1000
+    token = `pos:${r(st.pos.x)},${r(st.pos.y)}`
+  }
+  const list = (await positions()).filter((p) => p.token !== token)
+  list.push({ token, name })
+  cfg.raw.positions = list
+  saveCfg()
+  return token
+}
+
+async function editPositions(b) {
+  const list = await positions()
+  const i = list.findIndex((p) => p.token === b.token)
+  if (i < 0) throw new Error('esa posición ya no existe')
+  if (b.remove) {
+    if (!b.token.startsWith('pos:')) {
+      try {
+        await removePreset(b.token)
+      } catch (e) {
+        console.error(`posición "${list[i].name}": la cámara no la borra (${e.message}); la oculto`)
+        cfg.raw.positionsHidden = [...new Set([...(cfg.raw.positionsHidden ?? []), b.token])]
+      }
+    }
+    list.splice(i, 1)
+  } else if (b.move) {
+    const j = i + (b.move < 0 ? -1 : 1)
+    if (j >= 0 && j < list.length) [list[i], list[j]] = [list[j], list[i]]
+  } else if (b.name) {
+    list[i] = { ...list[i], name: String(b.name).trim().slice(0, 40) || list[i].name }
+  }
+  cfg.raw.positions = list
+  saveCfg()
+  return list
+}
+
 // Casa: la posición preferida. Es una posición guardada más (se llama "Casa"); a ella vuelve el seguimiento,
 // termina la prueba y va la cámara al arrancar el puente.
 const homeToken = () => cfg.raw.track?.home || ''
@@ -523,7 +591,7 @@ async function runTest(dwell = 5) {
   recorder.hold(true)
   const note = (label, result) => test.steps.push({ label, result })
   try {
-    const list = await presets()
+    const list = await positions()
     for (const p of list) {
       if (test.cancel) break
       test.step = `Posición "${p.name}"`
@@ -574,7 +642,7 @@ function tourStop() {
 async function tourStep() {
   if (!tour.on) return
   try {
-    const list = await presets()
+    const list = await positions()
     if (list.length < 2) throw new Error('hacen falta al menos 2 posiciones guardadas')
     const p = list[tour.index % list.length]
     tour.index = (tour.index + 1) % list.length
@@ -744,11 +812,15 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/presets') || url.pathname === '/api/tour') {
       if (onvif.state !== 'ptz') return send(res, 409, { error: 'la cámara no ofrece movimiento por ONVIF' })
     }
-    if (url.pathname === '/api/presets' && req.method === 'GET') return send(res, 200, await presets())
+    if (url.pathname === '/api/presets' && req.method === 'GET') return send(res, 200, await positions())
     if (url.pathname === '/api/presets' && req.method === 'POST') {
       const b = await readJson(req)
-      if (!b.name) return send(res, 400, { error: 'falta el nombre' })
-      return send(res, 200, { token: await savePreset(b.name) })
+      if (!String(b.name ?? '').trim()) return send(res, 400, { error: 'falta el nombre' })
+      return send(res, 200, { token: await savePosition(b.name) })
+    }
+    // Ordenar ({ token, move: -1 | 1 }), renombrar ({ token, name }) o borrar ({ token, remove: true }).
+    if (url.pathname === '/api/presets/edit' && req.method === 'POST') {
+      return send(res, 200, await editPositions(await readJson(req)))
     }
     if (url.pathname === '/api/presets/goto' && req.method === 'POST') {
       tourStop()
@@ -757,7 +829,7 @@ const server = http.createServer(async (req, res) => {
       return send(res, 200, { ok: true })
     }
     if (url.pathname === '/api/presets/remove' && req.method === 'POST') {
-      await removePreset((await readJson(req)).token)
+      await editPositions({ token: (await readJson(req)).token, remove: true })
       return send(res, 200, { ok: true })
     }
     if (url.pathname === '/api/tour') {

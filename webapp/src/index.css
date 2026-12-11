@@ -1,12 +1,14 @@
 :root {
-  --bg: #0f1115;
-  --card: #181b22;
-  --line: #262a33;
-  --text: #e8eaed;
-  --muted: #8b919c;
-  --accent: #22d3ee;
-  --danger: #f87171;
-  --warn: #fbbf24;
+  /* Grafito azulado de monitor de noche; ámbar de piloto encendido como acento; rojo solo para grabar y errores. */
+  --bg: #0e1217;
+  --card: #161b22;
+  --line: #273140;
+  --text: #e6ebf1;
+  --muted: #95a1b1;
+  --accent: #f2a93b;
+  --on-accent: #1d1303;
+  --danger: #f26d6d;
+  --warn: #f2c23b;
   color-scheme: dark;
   font-family: system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
   color: var(--text);
@@ -15,12 +17,14 @@
 
 @media (prefers-color-scheme: light) {
   :root {
-    --bg: #f4f5f7;
+    --bg: #eceff3;
     --card: #ffffff;
-    --line: #e2e5ea;
-    --text: #15181d;
-    --muted: #646b76;
-    --accent: #0891b2;
+    --line: #d5dbe3;
+    --text: #121820;
+    --muted: #56606d;
+    --accent: #a85a06;
+    --on-accent: #ffffff;
+    --danger: #c62828;
     color-scheme: light;
   }
 }
@@ -29,7 +33,8 @@
 body { margin: 0; min-height: 100vh; }
 h1, h2 { margin: 0; }
 h1 { font-size: 1.5rem; }
-h2 { font-size: 0.85rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); font-weight: 600; }
+h2 { font-size: 1.05rem; font-weight: 650; letter-spacing: -0.01em; }
+h3 { margin: 0; font-size: 0.95rem; font-weight: 600; }
 p { margin: 0; }
 code { font-size: 0.9em; }
 
@@ -81,11 +86,11 @@ input[role='switch']:checked::after { transform: translateX(20px); }
 
 button {
   padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line); background: var(--line); cursor: pointer;
-  font-weight: 600;
+  font-weight: 600; min-height: 44px; /* dedo, no cursor */
 }
 button:hover:not(:disabled) { filter: brightness(1.15); }
 button:disabled { opacity: 0.5; cursor: default; }
-button.primary { background: var(--accent); border-color: var(--accent); color: #04161b; }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 button.ghost { background: transparent; }
 
 .swatch { width: 18px; height: 18px; border-radius: 50%; border: 1px solid var(--line); }
@@ -103,11 +108,6 @@ button.ghost { background: transparent; }
 .video { background: #000; border-radius: 10px; overflow: hidden; aspect-ratio: 16 / 9; display: flex; }
 .video video-stream, .video video { width: 100%; height: 100%; display: block; object-fit: contain; }
 .video video-stream .info { display: none; }
-.pad {
-  display: grid; gap: 8px; justify-content: center;
-  grid-template: '. up .' 56px 'left mid right' 56px '. down .' 56px / 56px 56px 56px;
-}
-.pad button { padding: 0; font-size: 1.2rem; touch-action: none; user-select: none; }
 .presets { display: flex; flex-direction: column; gap: 10px; }
 .presets ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
 .presets li { display: flex; gap: 6px; }
@@ -119,37 +119,73 @@ input[type='number'] { width: 80px; padding: 8px 10px; border-radius: 10px; bord
 .clips .player video { width: 100%; max-height: 60vh; background: #000; border-radius: 10px; display: block; }
 .clips .player { display: flex; flex-direction: column; gap: 8px; }
 .clips .hour h3 { margin: 0 0 6px; font-size: 0.95rem; }
-a.button { padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line); font-weight: 600; color: inherit; text-decoration: none; }
+a.button { display: inline-flex; align-items: center; min-height: 44px; padding: 10px 16px; border-radius: 10px; border: 1px solid var(--line); font-weight: 600; color: inherit; text-decoration: none; }
 
-.limits {
-  margin: 0.75rem 0;
-}
-.limits summary {
-  cursor: pointer;
-  font-weight: 600;
-}
-.limits .row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  margin: 0.5rem 0;
-}
-.limits .test { margin-top: 0.75rem; }
 .limits .test ol { margin: 0.5rem 0; padding-left: 1.25rem; }
-.home { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; margin: 0.75rem 0; }
+.home { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 
-/* Cámara: móvil primero. El video arriba y los controles de uno en uno bajo él. */
-.cam { display: flex; flex-direction: column; gap: 12px; max-width: 760px; margin: 0 auto; width: 100%; }
-.cam .live { gap: 10px; }
-.cam .live > .row button { padding: 6px 12px; font-size: 0.85rem; }
-.tools { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
-@media (min-width: 640px) { .tools { grid-template-columns: repeat(6, 1fr); } }
-.tools button { padding: 8px 6px; font-size: 0.85rem; white-space: nowrap; }
-.golimits { display: flex; flex-direction: column; gap: 6px; }
-.golimits button { padding: 8px 10px; font-size: 0.85rem; }
-@media (max-width: 560px) {
-  .cam { gap: 10px; }
-  .cam .card { padding: 12px; border-radius: 12px; }
-  .cam .live { padding: 0; border: 0; background: none; }
-  .cam .video { border-radius: 8px; }
+/* Cámara: móvil primero. El video es la pantalla, a todo lo ancho; encima, como en un monitor de vigilancia, el
+   estado y la hora. Los controles viven en una barra abajo, al alcance del pulgar, y abren un panel a la vez. */
+.camapp { min-height: 100dvh; padding-bottom: 0; }
+.cam { flex: 1; display: flex; flex-direction: column; gap: 12px; max-width: 760px; margin: 0 auto; width: 100%; }
+.cam > .card { gap: 12px; }
+
+.screen { position: relative; background: #000; border-radius: 12px; overflow: hidden; }
+.screen .video { border-radius: 0; }
+.screen:fullscreen { display: flex; align-items: center; border-radius: 0; }
+.screen:fullscreen .video { width: 100%; height: 100%; aspect-ratio: auto; }
+.osd { position: absolute; display: flex; align-items: center; gap: 8px; color: #fff; }
+.osd.top {
+  top: 10px; left: 10px; padding: 5px 10px; border-radius: 999px; background: rgb(0 0 0 / 0.55);
+  font-size: 0.8rem; font-weight: 600; font-variant-numeric: tabular-nums;
 }
+.osd.top time { font-weight: 500; opacity: 0.85; }
+.osd.actions { right: 10px; bottom: 10px; }
+.lamp { width: 8px; height: 8px; border-radius: 50%; background: #f2a93b; }
+.lamp.hot { background: #ff4d4d; box-shadow: 0 0 0 0 rgb(255 77 77 / 0.6); animation: lamp 1.4s ease-out infinite; }
+@keyframes lamp { to { box-shadow: 0 0 0 7px rgb(255 77 77 / 0); } }
+@media (prefers-reduced-motion: reduce) { .lamp.hot { animation: none; } }
+.icon-btn {
+  width: 44px; height: 44px; padding: 0; border: 0; border-radius: 50%; display: grid; place-items: center;
+  background: rgb(0 0 0 / 0.55); color: #fff;
+}
+.icon { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; }
+
+.dock {
+  position: sticky; bottom: 0; z-index: 2; margin: 0 -16px; display: grid; grid-template-columns: repeat(6, 1fr);
+  padding: 4px 4px calc(4px + env(safe-area-inset-bottom)); border-top: 1px solid var(--line);
+  background: color-mix(in srgb, var(--card) 88%, transparent); backdrop-filter: blur(12px);
+}
+.dock button {
+  min-height: 56px; padding: 6px 2px; border: 0; background: none; border-radius: 10px; display: flex;
+  flex-direction: column; align-items: center; justify-content: center; gap: 3px; color: var(--muted);
+  font-size: 0.7rem; font-weight: 600;
+}
+.dock button.on { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+
+.pad {
+  display: grid; gap: 10px; justify-content: center;
+  grid-template: '. up .' 64px 'left mid right' 64px '. down .' 64px / 64px 64px 64px;
+}
+.pad button { padding: 0; font-size: 1.2rem; border-radius: 50%; touch-action: none; user-select: none; }
+.pad button:active { background: var(--accent); color: var(--on-accent); }
+.cross { display: grid; gap: 8px; grid-template: '. up .' auto 'left mid right' auto '. down .' auto / 1fr 1fr 1fr; }
+.cross button { width: 100%; padding: 10px 6px; }
+.home button { flex: 1; }
+.golimits { display: flex; flex-direction: column; gap: 8px; border-top: 1px solid var(--line); padding-top: 12px; }
+.limits { margin: 0; display: flex; flex-direction: column; gap: 12px; }
+.limits .row { margin: 0; }
+
+@media (max-width: 560px) {
+  .camapp { padding-top: 8px; gap: 10px; }
+  .cam { gap: 10px; }
+  .cam .card { padding: 14px; border-radius: 12px; }
+  .screen { margin: 0 -16px; border-radius: 0; }
+}
+@media (min-width: 640px) {
+  .dock { margin: 0 auto -1px; width: 100%; max-width: 760px; border: 1px solid var(--line); border-bottom: 0; border-radius: 14px 14px 0 0; }
+}
+
+.camapp > .top button { padding: 8px 14px; font-size: 0.9rem; }
+.cross > span > button { width: 100%; }
+.limits .test { display: flex; flex-direction: column; gap: 8px; margin: 0; border-top: 1px solid var(--line); padding-top: 12px; }

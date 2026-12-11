@@ -27,7 +27,8 @@ Necesitas Node 18 o más nuevo (`brew install node`).
 cd camera
 curl -L https://github.com/AlexxIT/go2rtc/releases/latest/download/go2rtc_darwin_arm64.tar.gz | tar xz
 xattr -d com.apple.quarantine go2rtc_darwin_arm64 2>/dev/null   # que macOS deje abrirlo
-cp config.example.json config.json     # y pon la contraseña de la cámara
+cp config.example.json config.json     # y quítale "password"
+cp .env.example .env                   # la contraseña va aquí: .env no se sube a git
 (cd ../webapp && npm install && npm run build)
 node bridge.mjs
 ```
@@ -118,7 +119,11 @@ Lo mismo: copia la carpeta `camera/` con su `config.json`, descarga el go2rtc de
 un complemento que ejecute Node. Si Home Assistant ya tiene su propio go2rtc con un stream `cam`, quita el binario
 de esta carpeta y pon `"go2rtcApi": "http://127.0.0.1:1984"` en la configuración: el puente usará ese.
 
-## config.json
+## config.json y .env
+
+La contraseña de la cámara puede ir en `camera/.env` (`CAM_PASSWORD=...`; también `CAM_HOST`, `CAM_USER`,
+`BRIDGE_TOKEN`) en lugar de `config.json`; lo del `.env`, o de variables de entorno, gana. Los dos archivos están en
+`camera/.gitignore`: compruébalo con `git check-ignore -v camera/.env camera/config.json`.
 
 | Campo | Por defecto | Qué es |
 |---|---|---|

@@ -29,10 +29,12 @@ function loadConfig() {
     process.exit(1)
   }
   const c = JSON.parse(readFileSync(CONFIG, 'utf8'))
+  // Los secretos pueden ir aparte, en camera/.env (ignorado por git) o en variables de entorno, que ganan.
+  const env = { ...readEnv(join(HERE, '.env')), ...process.env }
   const cfg = {
-    host: c.host,
-    user: c.user ?? 'admin',
-    password: c.password ?? '',
+    host: env.CAM_HOST || c.host,
+    user: env.CAM_USER || c.user || 'admin',
+    password: env.CAM_PASSWORD ?? c.password ?? '',
     rtspPort: c.rtspPort ?? 554,
     rtspPath: c.rtspPath ?? '/live/ch00_0',
     // Fuente de go2rtc tal cual; si falta se arma con los datos de arriba. Útil para otras cámaras y pruebas.
@@ -40,7 +42,7 @@ function loadConfig() {
     onvifPorts: c.onvifPort ? [c.onvifPort] : [80, 8899, 8000, 2020, 5000, 6688],
     listen: c.listen ?? '0.0.0.0',
     port: c.port ?? 8090,
-    token: c.token,
+    token: env.BRIDGE_TOKEN || c.token,
     go2rtc: c.go2rtc ?? defaultGo2rtc(),
     go2rtcApi: c.go2rtcApi ?? 'http://127.0.0.1:1984',
     webrtcPort: c.webrtcPort ?? 8555,
@@ -62,6 +64,20 @@ function loadConfig() {
     console.log(`Token nuevo guardado en ${CONFIG}`)
   }
   return cfg
+}
+
+// KEY=valor por línea; # comenta; comillas opcionales. Sin dependencias (dotenv).
+function readEnv(file) {
+  const out = {}
+  if (!existsSync(file)) return out
+  for (const line of readFileSync(file, 'utf8').split(/\r?\n/)) {
+    const m = line.match(/^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/)
+    if (!m) continue
+    let v = m[2]
+    if (/^(['"]).*\1$/.test(v)) v = v.slice(1, -1)
+    out[m[1]] = v
+  }
+  return out
 }
 
 // El binario de go2rtc en esta carpeta, se llame como se llame la descarga (go2rtc, go2rtc_darwin_arm64, ...).

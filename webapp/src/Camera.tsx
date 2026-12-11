@@ -662,6 +662,7 @@ function Tracking({ bridge }: { bridge: Bridge }) {
         Volver a
         <select value={t.home} onChange={(e) => void set({ home: e.target.value })} aria-label="Casa">
           <option value="">(no volver)</option>
+          {t.home.startsWith('pos:') && <option value={t.home}>Casa (guardada en el puente)</option>}
           {list.map((p) => (
             <option key={p.token} value={p.token}>
               {p.name}

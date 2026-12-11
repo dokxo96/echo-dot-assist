@@ -148,6 +148,9 @@ En "Mover", los botones Izq., Arriba, Centro, Abajo y Der. hacen ese mismo movim
 
 "Fijar casa aquí" guarda la posición actual como **Casa**. A ella vuelven el seguimiento y la prueba,
 y la cámara va a Casa cada vez que arranca el puente (por ejemplo, tras un corte de luz).
+Si la cámara no guarda posiciones (la CAM720 contesta `ActionNotSupported`), Casa la guarda el puente: la
+posición que da la cámara o, si no la da, la estimada por tiempo, y llega eje por eje. Estimada, llega cerca
+pero no exacta; si la mueves con la app de Jooan, vuelve a fijarla. Lo que la cámara rechaza queda en el log.
 
 ## En el mini PC (después)
 

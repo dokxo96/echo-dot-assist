@@ -181,6 +181,10 @@ async function post(url, body, auth = true) {
   const text = await r.text()
   if (!r.ok) {
     const reason = text.match(/<[^>]*Text[^>]*>([^<]+)</)?.[1] ?? `HTTP ${r.status}`
+    // Lo que la cámara rechaza queda en el log (~/Library/Logs/camara-puente.log), con la orden que fue.
+    const action = body.match(/^<(\w+)/)?.[1] ?? '?'
+    const code = text.match(/<[^>]*Subcode>[\s\S]*?<[^>]*Value>([^<]+)</)?.[1]?.replace(/^\w+:/, '')
+    console.error(`ONVIF ${action}: ${reason}${code && !reason.includes(code) ? ` (${code})` : ''}`)
     throw new Error(reason)
   }
   return text
@@ -314,6 +318,8 @@ async function presets() {
 
 async function gotoPreset(token) {
   clearTimeout(stopTimer)
+  // Casa guardada por el puente (la cámara no guarda posiciones): se llega moviendo eje por eje.
+  if (String(token).startsWith('pos:')) return goPos(token)
   await post(
     onvif.ptz,
     `<GotoPreset xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken>` +
@@ -322,13 +328,15 @@ async function gotoPreset(token) {
   limits.presetReached(token)
 }
 
-async function savePreset(name) {
+async function savePreset(name, overwrite) {
   const t = await post(
     onvif.ptz,
     `<SetPreset xmlns="http://www.onvif.org/ver20/ptz/wsdl"><ProfileToken>${xml(onvif.profile)}</ProfileToken>` +
-      `<PresetName>${xml(String(name).slice(0, 40))}</PresetName></SetPreset>`,
+      `<PresetName>${xml(String(name).slice(0, 40))}</PresetName>` +
+      (overwrite ? `<PresetToken>${xml(overwrite)}</PresetToken>` : '') +
+      `</SetPreset>`,
   )
-  const token = tag(t, 'PresetToken')
+  const token = tag(t, 'PresetToken') || overwrite || ''
   limits.presetSaved(token)
   return token
 }
@@ -346,11 +354,56 @@ async function removePreset(token) {
 const homeToken = () => cfg.raw.track?.home || ''
 
 async function setHome() {
-  const old = (await presets()).filter((p) => p.name === 'Casa')
-  for (const p of old) await removePreset(p.token).catch(() => {})
-  const token = await savePreset('Casa')
+  try {
+    return await setHomePreset()
+  } catch (e) {
+    // La Jooan contesta ActionNotSupported a SetPreset: entonces la casa la guarda el puente, como posición
+    // (la que da la cámara o la estimada por tiempo, la misma que usan los topes).
+    console.error(`casa: la cámara no guarda posiciones (${e.message}); la guarda el puente`)
+  }
+  const st = await limits.status()
+  if (st.mode === 'probar') throw new Error('mueve la cámara una vez con las flechas y vuelve a tocar "Fijar casa aquí"')
+  const r = (v) => Math.round(v * 1000) / 1000
+  const token = `pos:${r(st.pos.x)},${r(st.pos.y)}`
   setTrack({ home: token })
+  console.log(`casa fijada en el puente (x ${r(st.pos.x)}, y ${r(st.pos.y)}, posición ${st.mode})`)
   return token
+}
+
+async function setHomePreset() {
+  const before = await presets()
+  for (const p of before.filter((p) => p.name === 'Casa')) await removePreset(p.token).catch(() => {})
+  let token = ''
+  try {
+    token = await savePreset('Casa')
+  } catch (e) {
+    // Hay cámaras con pocas posiciones y sin borrar: se sobrescribe la Casa que ya había, por su token.
+    const was = before.find((p) => p.name === 'Casa')
+    if (!was) throw new Error(`la cámara no guardó la posición: ${e.message}`)
+    token = await savePreset('Casa', was.token)
+  }
+  // No todas contestan el token (o lo dan vacío): se busca la nueva en la lista.
+  if (!token) {
+    const after = await presets()
+    token =
+      after.find((p) => p.name === 'Casa')?.token ??
+      after.find((p) => !before.some((b) => b.token === p.token))?.token ??
+      ''
+  }
+  if (!token) throw new Error('la cámara dijo que sí, pero la posición no aparece en su lista')
+  limits.presetSaved(token)
+  setTrack({ home: token })
+  console.log(`casa fijada (posición ${token})`)
+  return token
+}
+
+// Ir a una casa del puente: primero el giro, luego la altura. Si la posición es estimada, llega cerca, no exacto.
+async function goPos(token) {
+  const [x, y] = token.slice(4).split(',').map(Number)
+  if (!Number.isFinite(x) || !Number.isFinite(y)) throw new Error('casa guardada no válida: fíjala de nuevo')
+  const okX = await moveAxisTo('x', x, 30000)
+  const okY = await moveAxisTo('y', y, 30000)
+  if (!okX || !okY) throw new Error('no pude llegar a casa (¿un tope o un movimiento a mano en medio?)')
 }
 
 // Prueba: pasa una vez por cada posición guardada y empuja hacia cada tope marcado, para ver con tus ojos
@@ -436,7 +489,9 @@ async function runTest(dwell = 5) {
       note(test.step + centered, reached ? `se detuvo en el tope (a ${off.toFixed(2)} de la marca)` : 'no llegó al tope en 40 s')
       await sleep(dwell * 1000)
     }
-    const back = list.find((p) => p.token === homeToken()) ?? list[0]
+    const back =
+      list.find((p) => p.token === homeToken()) ??
+      (homeToken().startsWith('pos:') ? { token: homeToken(), name: 'Casa' } : list[0])
     if (back && !test.cancel) {
       test.step = `Volver a "${back.name}"`
       await gotoPreset(back.token)
@@ -763,6 +818,8 @@ const server = http.createServer(async (req, res) => {
     }
     send(res, 404, { error: 'no existe' })
   } catch (e) {
+    // Al log también: la página puede no estar abierta y así se ve qué contestó la cámara.
+    console.error(`${req.method} ${url.pathname}: ${e.message}`)
     send(res, 502, { error: e.message })
   }
 })

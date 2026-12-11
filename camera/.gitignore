@@ -1,0 +1,6 @@
+config.json
+.env
+.go2rtc.yaml
+go2rtc
+go2rtc_*
+recordings/

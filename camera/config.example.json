@@ -1,0 +1,6 @@
+{
+  "host": "192.168.100.9",
+  "user": "admin",
+  "rtspPath": "/live/ch00_0",
+  "port": 8090
+}

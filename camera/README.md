@@ -209,3 +209,9 @@ Todo bajo `/api/` pide `Authorization: Bearer <token>` o `?token=<token>`.
 | GET | `/api/clips` | | Días con clips en la nube, el más reciente primero |
 | GET | `/api/clips/<día>` | | Clips de ese día: `[{name, size, time}]` |
 | GET | `/api/clips/<día>/<clip>.mp4` | | El video (acepta Range, para saltar dentro de él) |
+
+## Video sin imagen
+
+go2rtc pide a la cámara solo el video (`#media=video`): la CAM720 a veces manda el video por el canal del
+audio y go2rtc se quedaba sin imagen aunque VLC la viera. Para pedir también el audio, `"audio": true` en
+config.json. Si con la grabación encendida pasan 60 s sin imagen, el puente reinicia go2rtc solo (queda en el log).

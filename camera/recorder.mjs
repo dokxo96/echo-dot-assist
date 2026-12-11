@@ -58,10 +58,11 @@ export function createRecorder(opts, log = console.log) {
     lastUpload: null,
     pending: 0,
     error: '',
+    lastFrame: 0, // último video que llegó al detector: el puente reinicia go2rtc si deja de llegar
     held: false, // en pausa por la prueba de topes: el movimiento de la propia cámara no es un intruso
   }
   const procs = []
-  let lastLogged = ''
+  const lastLogged = {} // por proceso
   let uploading = false
   let timers = []
 
@@ -80,9 +81,9 @@ export function createRecorder(opts, log = console.log) {
       if (code) {
         st.error = `${name}: ${err.trim().split('\n').pop() || `salió con ${code}`}`
         // Al log, sin repetir el mismo cada 3 s mientras la cámara no responde.
-        if (st.error !== lastLogged) console.error(`grabación: ${st.error}`)
-        lastLogged = st.error
-      } else lastLogged = ''
+        if (st.error !== lastLogged[name]) console.error(`grabación: ${st.error}`)
+        lastLogged[name] = st.error
+      } else lastLogged[name] = ''
       setTimeout(() => st.enabled && start(name), 3000) // la cámara se reinicia o se cae el Wi-Fi: reintentar
     })
     procs.push(p)
@@ -110,6 +111,7 @@ export function createRecorder(opts, log = console.log) {
         ['-rtsp_transport', 'tcp', '-i', o.input, '-an', '-vf', `fps=${FPS},scale=${W}:${H},format=gray`, '-f', 'rawvideo', 'pipe:1'],
         'detector',
         (d) => {
+          st.lastFrame = Date.now()
           buf = Buffer.concat([buf, d])
           while (buf.length >= W * H) {
             const frame = buf.subarray(0, W * H)

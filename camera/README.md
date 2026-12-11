@@ -89,7 +89,8 @@ rclone mkdir drive:Camara && rclone lsd drive:
 ```
 
 Los clips quedan en `Camara/<fecha>/<fecha>T<hora>.mp4` en tu Drive (hora local de la máquina del puente) y se ven
-en la webapp, tarjeta "Clips grabados", por día y por hora. También se encienden y apagan desde la webapp
+en la webapp, tarjeta "Clips grabados", por día y por hora. Desde ahí se borran (un clip, una hora o el día): en
+Google Drive van a la papelera y se recuperan unos 30 días; en otra nube o carpeta local se borran del todo. También se encienden y apagan desde la webapp
 (tarjeta "Grabación por movimiento"). Opciones:
 
 | Campo | Por defecto | Qué es |

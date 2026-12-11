@@ -232,3 +232,6 @@ a.button { display: inline-flex; align-items: center; min-height: 44px; padding:
 }
 .defaults { display: flex; flex-direction: column; gap: 8px; }
 .defaults .row { margin: 0; flex-wrap: wrap; }
+button.danger { color: var(--danger); }
+.clips .hour .split h3 { margin: 0; }
+.clips .player .row { flex-wrap: wrap; }

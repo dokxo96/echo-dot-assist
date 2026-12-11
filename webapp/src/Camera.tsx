@@ -1207,6 +1207,26 @@ function Clips({ bridge }: { bridge: Bridge }) {
   }
   const src = (c: Clip) =>
     `${base(bridge)}/api/clips/${day}/${encodeURIComponent(c.name)}?token=${encodeURIComponent(bridge.token)}`
+  // Borrar en la nube. En Google Drive van a la papelera (se recuperan unos 30 días desde drive.google.com).
+  const [deleting, setDeleting] = useState(false)
+  const remove = (what: string, names?: string[]) => {
+    if (!confirm(`¿Borrar ${what} de la nube? En Google Drive van a la papelera y se recuperan desde ahí unos 30 días.`))
+      return
+    setDeleting(true)
+    api<{ removed: number }>(bridge, '/api/clips/delete', { day, names })
+      .then(
+        () => {
+          if (!names || names.includes(playing?.name ?? '')) setPlaying(null)
+          if (!names || names.length === clips?.length) {
+            setDay('')
+            setClips(null)
+            void loadDays()
+          } else setTick((t) => t + 1)
+        },
+        (e) => setError(e.message),
+      )
+      .finally(() => setDeleting(false))
+  }
 
   return (
     <section className="card live clips">
@@ -1219,21 +1239,33 @@ function Clips({ bridge }: { bridge: Bridge }) {
       {error && <p className="error">{error}</p>}
       {days && days.length === 0 && <p className="muted small">Todavía no hay clips en la nube.</p>}
       {days && days.length > 0 && (
-        <select
-          value={day}
-          onChange={(e) => {
-            setDay(e.target.value)
-            setClips(null)
-            setPlaying(null)
-          }}
-          aria-label="Día"
-        >
-          {days.map((d) => (
-            <option key={d} value={d}>
-              {dayLabel(d)}
-            </option>
-          ))}
-        </select>
+        <div className="row">
+          <select
+            className="grow"
+            value={day}
+            onChange={(e) => {
+              setDay(e.target.value)
+              setClips(null)
+              setPlaying(null)
+            }}
+            aria-label="Día"
+          >
+            {days.map((d) => (
+              <option key={d} value={d}>
+                {dayLabel(d)}
+              </option>
+            ))}
+          </select>
+          {clips && clips.length > 0 && (
+            <button
+              className="ghost danger"
+              disabled={deleting}
+              onClick={() => remove(clips.length === 1 ? `el único clip de ${dayLabel(day)}` : `los ${clips.length} clips de ${dayLabel(day)}`)}
+            >
+              Borrar día
+            </button>
+          )}
+        </div>
       )}
       {playing && (
         <div className="player">
@@ -1245,15 +1277,31 @@ function Clips({ bridge }: { bridge: Bridge }) {
             <a className="button ghost" href={src(playing)} download={playing.name}>
               Descargar
             </a>
+            <button
+              className="ghost danger"
+              disabled={deleting}
+              onClick={() => remove(`el clip de las ${playing.time}`, [playing.name])}
+            >
+              Borrar
+            </button>
           </div>
         </div>
       )}
       {clips && clips.length === 0 && <p className="muted small">Sin clips este día.</p>}
       {[...hours].map(([h, list]) => (
         <div key={h} className="hour">
-          <h3>
-            {h}:00 <span className="muted small">· {list.length}</span>
-          </h3>
+          <div className="split">
+            <h3>
+              {h}:00 <span className="muted small">· {list.length}</span>
+            </h3>
+            <button
+              className="ghost danger"
+              disabled={deleting}
+              onClick={() => remove(list.length === 1 ? `el clip de las ${list[0].time}` : `los ${list.length} clips de las ${h}:00`, list.map((c) => c.name))}
+            >
+              Borrar hora
+            </button>
+          </div>
           <div className="row">
             {list.map((c) => (
               <button

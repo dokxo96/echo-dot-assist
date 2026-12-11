@@ -973,6 +973,13 @@ const server = http.createServer(async (req, res) => {
       }
       return send(res, 200, recorder.status())
     }
+    // Borrar: { day, names: [...] } o { day } para todo el día.
+    if (url.pathname === '/api/clips/delete' && req.method === 'POST') {
+      const b = await readJson(req)
+      const r = await clips.remove(String(b.day ?? ''), b.names)
+      console.log(`clips: ${r.removed} borrados de ${b.day}`)
+      return send(res, 200, r)
+    }
     if (url.pathname === '/api/clips' || url.pathname.startsWith('/api/clips/')) {
       const [day, name] = url.pathname.slice('/api/clips/'.length).split('/').map(decodeURIComponent)
       if (url.pathname === '/api/clips' || !day) return send(res, 200, { days: await clips.days() })

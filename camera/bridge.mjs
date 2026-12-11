@@ -14,7 +14,7 @@
 //   node bridge.mjs [config.json]
 import { spawn } from 'node:child_process'
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
-import { existsSync, readFileSync, writeFileSync, createReadStream, statSync } from 'node:fs'
+import { existsSync, readFileSync, readdirSync, writeFileSync, createReadStream, statSync } from 'node:fs'
 import http from 'node:http'
 import { dirname, extname, join, normalize, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -64,10 +64,14 @@ function loadConfig() {
   return cfg
 }
 
+// El binario de go2rtc en esta carpeta, se llame como se llame la descarga (go2rtc, go2rtc_darwin_arm64, ...).
 function defaultGo2rtc() {
-  for (const name of ['go2rtc', 'go2rtc_darwin_arm64', 'go2rtc_darwin_amd64', 'go2rtc_linux_amd64', 'go2rtc_linux_arm64']) {
+  const names = readdirSync(HERE)
+    .filter((f) => /^go2rtc/.test(f) && !/\.(ya?ml|gz|zip|tar|txt|md)$/.test(f))
+    .sort((a, b) => a.length - b.length)
+  for (const name of names) {
     const p = join(HERE, name)
-    if (existsSync(p)) return p
+    if (statSync(p).isFile()) return p
   }
   return null // go2rtc ya corriendo aparte (p. ej. el de Home Assistant): se usa go2rtcApi
 }
@@ -86,7 +90,7 @@ function source() {
 
 function startGo2rtc() {
   if (!cfg.go2rtc) {
-    console.log(`go2rtc: uso el que ya corre en ${cfg.go2rtcApi} (debe tener un stream "${STREAM}")`)
+    console.log(`go2rtc: no hay binario en ${HERE}; uso el que ya corra en ${cfg.go2rtcApi} (con un stream "${STREAM}")`)
     return
   }
   const api = new URL(cfg.go2rtcApi)
@@ -372,6 +376,17 @@ function hls(req, res, url) {
   up.on('error', () => send(res, 502, 'go2rtc no responde'))
 }
 
+// ¿Responde go2rtc y tiene el stream? Sin esto la página solo veía "no pude cargar el reproductor".
+async function go2rtcHas() {
+  try {
+    const r = await fetch(new URL('/api/streams', cfg.go2rtcApi), { signal: AbortSignal.timeout(2000) })
+    const streams = await r.json()
+    return streams && STREAM in streams ? 'ok' : 'sin-stream'
+  } catch {
+    return 'apagado'
+  }
+}
+
 function readJson(req) {
   return new Promise((ok, fail) => {
     let s = ''
@@ -421,6 +436,7 @@ const server = http.createServer(async (req, res) => {
   try {
     if (url.pathname === '/api/status') {
       return send(res, 200, {
+        go2rtc: await go2rtcHas(),
         stream: STREAM,
         camera: cfg.host ?? null,
         ptz: onvif.state === 'ptz',
@@ -535,8 +551,26 @@ void discover()
 setInterval(() => {
   if (onvif.state === 'sin-onvif') void discover()
 }, 60_000)
+server.on('error', (e) => {
+  if (e.code === 'EADDRINUSE') {
+    console.error(`El puerto ${cfg.port} ya está en uso: ¿hay otro puente abierto? Ciérralo (Ctrl+C) o cambia "port".`)
+    process.exit(1)
+  }
+  throw e
+})
 server.listen(cfg.port, cfg.listen, () => {
   console.log(`Puente de cámara en http://${cfg.listen === '0.0.0.0' ? 'localhost' : cfg.listen}:${cfg.port}`)
   console.log(`Token: ${cfg.token}`)
+  setTimeout(async () => {
+    const g = await go2rtcHas()
+    if (g === 'apagado') {
+      console.error(
+        `\n*** go2rtc no responde en ${cfg.go2rtcApi}: no habrá video ni grabación. Descarga go2rtc en esta carpeta ` +
+          `(${HERE}), ver README.md, y vuelve a arrancar el puente. ***\n`,
+      )
+    } else if (g === 'sin-stream') {
+      console.error(`\n*** El go2rtc de ${cfg.go2rtcApi} no tiene el stream "${STREAM}". ¿Es otro go2rtc? ***\n`)
+    }
+  }, 3000)
 })
 for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, () => process.exit(0))

@@ -23,6 +23,7 @@ function saveBridge(b: Bridge | null) {
 }
 
 interface Status {
+  go2rtc?: 'ok' | 'sin-stream' | 'apagado'
   camera: string | null
   ptz: boolean
   onvif: string
@@ -106,6 +107,13 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
     <div className="app">
       {header}
       <main className="grid">
+        {status.go2rtc && status.go2rtc !== 'ok' && (
+          <div className="banner live">
+            {status.go2rtc === 'apagado'
+              ? 'go2rtc no está corriendo en la máquina del puente: no hay video. Descarga go2rtc dentro de la carpeta camera/ (ver camera/README.md) y reinicia el puente.'
+              : 'El go2rtc al que llega el puente no tiene el stream "cam": probablemente es otro go2rtc. Ciérralo y reinicia el puente.'}
+          </div>
+        )}
         <Live bridge={bridge} />
         <section className="card">
           <h2>Movimiento</h2>
@@ -203,7 +211,7 @@ function Live({ bridge }: { bridge: Bridge }) {
         player.src = `${base(bridge)}/api/ws?token=${encodeURIComponent(bridge.token)}`
         box.current.appendChild(el)
       })
-      .catch(() => setError('No pude cargar el reproductor de go2rtc desde el puente.'))
+      .catch(() => setError('No pude cargar el reproductor de go2rtc desde el puente (¿go2rtc está corriendo?).'))
     return () => {
       gone = true
       el?.remove()

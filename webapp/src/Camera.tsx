@@ -1,16 +1,36 @@
 // La cámara IP, a través del puente local (camera/bridge.mjs): video de go2rtc (WebRTC o MSE) y movimiento por
 // ONVIF. No pasa por Home Assistant: funciona aunque todavía no lo tengas.
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 const STORE = 'echo-control-camera'
 
+// Iconos de trazo, del mismo grosor: los caracteres Unicode (✥ ⇹) se ven distintos en cada teléfono.
+const ICONS: Record<string, string> = {
+  move: 'M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3',
+  presets: 'M6 3h12v18l-6-4-6 4z',
+  limits: 'M4 4v16M20 4v16M8 12h8M8 12l3-3M8 12l3 3M16 12l-3-3M16 12l-3 3',
+  track: 'M12 3v4M12 17v4M3 12h4M17 12h4M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6',
+  rec: 'M12 5a7 7 0 1 0 0 14a7 7 0 1 0 0-14M12 9a3 3 0 1 0 0 6a3 3 0 1 0 0-6',
+  clips: 'M4 5h16v14H4zM10 9v6l5-3z',
+  photo: 'M4 8h3l2-3h6l2 3h3v11H4zM12 10a3.5 3.5 0 1 0 0 7a3.5 3.5 0 1 0 0-7',
+  full: 'M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5',
+}
+
+function Icon({ name }: { name: string }) {
+  return (
+    <svg className="icon" viewBox="0 0 24 24" aria-hidden="true">
+      <path d={ICONS[name]} />
+    </svg>
+  )
+}
+
 const PANELS = [
-  { id: 'move', icon: '✥', label: 'Mover', ptz: true },
-  { id: 'presets', icon: '★', label: 'Posiciones', ptz: true },
-  { id: 'limits', icon: '⇹', label: 'Topes', ptz: true },
-  { id: 'track', icon: '◎', label: 'Seguir', ptz: true },
-  { id: 'rec', icon: '●', label: 'Grabar', ptz: false },
-  { id: 'clips', icon: '▶', label: 'Clips', ptz: false },
+  { id: 'move', label: 'Mover', ptz: true },
+  { id: 'presets', label: 'Posiciones', ptz: true },
+  { id: 'limits', label: 'Topes', ptz: true },
+  { id: 'track', label: 'Seguir', ptz: true },
+  { id: 'rec', label: 'Grabar', ptz: false },
+  { id: 'clips', label: 'Clips', ptz: false },
 ]
 
 interface Bridge {
@@ -116,7 +136,7 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
   }
 
   return (
-    <div className="app">
+    <div className="app camapp">
       {header}
       <main className="cam">
         {status.go2rtc && status.go2rtc !== 'ok' && (
@@ -126,20 +146,7 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
               : 'El go2rtc al que llega el puente no tiene el stream "cam": probablemente es otro go2rtc. Ciérralo y reinicia el puente.'}
           </div>
         )}
-        <Live bridge={bridge}>
-          <nav className="tools" aria-label="Controles">
-            {PANELS.filter((p) => status.ptz || !p.ptz).map((p) => (
-              <button
-                key={p.id}
-                className={panel === p.id ? 'primary' : 'ghost'}
-                aria-pressed={panel === p.id}
-                onClick={() => setPanel(panel === p.id ? '' : p.id)}
-              >
-                <span aria-hidden>{p.icon}</span> {p.label}
-              </button>
-            ))}
-          </nav>
-        </Live>
+        <Live bridge={bridge} />
         {!status.ptz && panel === '' && (
           <p className="muted small">
             {status.onvif === 'buscando'
@@ -174,6 +181,20 @@ export function CameraPage({ onBack }: { onBack?: () => void }) {
         {panel === 'rec' && <Recording bridge={bridge} />}
         {panel === 'clips' && <Clips bridge={bridge} />}
       </main>
+      {/* Abajo, al alcance del pulgar: un panel a la vez; tocar el abierto lo cierra y deja solo el video. */}
+      <nav className="dock" aria-label="Controles de la cámara">
+        {PANELS.filter((p) => status.ptz || !p.ptz).map((p) => (
+          <button
+            key={p.id}
+            className={panel === p.id ? 'on' : ''}
+            aria-pressed={panel === p.id}
+            onClick={() => setPanel(panel === p.id ? '' : p.id)}
+          >
+            <Icon name={p.id} />
+            <span>{p.label}</span>
+          </button>
+        ))}
+      </nav>
     </div>
   )
 }
@@ -231,9 +252,23 @@ function BridgeForm(props: {
 
 // <video-stream> es el reproductor de go2rtc: intenta WebRTC y cae a MSE. Se carga del puente, así siempre
 // coincide con la versión de go2rtc que sirve el video.
-function Live({ bridge, children }: { bridge: Bridge; children?: ReactNode }) {
+function Live({ bridge }: { bridge: Bridge }) {
   const box = useRef<HTMLDivElement>(null)
   const [error, setError] = useState('')
+  const [now, setNow] = useState(() => new Date())
+  const [rec, setRec] = useState<Pick<Rec, 'enabled' | 'motion' | 'held'> | null>(null)
+  useEffect(() => {
+    const id = setInterval(() => setNow(new Date()), 1000)
+    return () => clearInterval(id)
+  }, [])
+  // El estado de la grabación sobre el video, como en un monitor de vigilancia: se ve sin abrir nada.
+  useEffect(() => {
+    const get = () => api<Rec>(bridge, '/api/record').then(setRec, () => setRec(null))
+    void get()
+    const id = setInterval(get, 5000)
+    return () => clearInterval(id)
+  }, [bridge])
+  const state = !rec?.enabled ? '' : rec.held ? 'En pausa' : rec.motion ? 'Grabando' : 'Vigilando'
 
   useEffect(() => {
     let el: HTMLElement | null = null
@@ -270,18 +305,33 @@ function Live({ bridge, children }: { bridge: Bridge; children?: ReactNode }) {
   }
 
   return (
-    <section className="card live">
+    <section className="screen" aria-label="Video en vivo">
       <div className="video" ref={box} />
-      {error && <p className="error">{error}</p>}
-      <div className="row">
-        <button className="ghost" onClick={photo}>
-          Foto
+      <div className="osd top" aria-live="polite">
+        <span className={`lamp${rec?.motion && !rec.held ? ' hot' : ''}`} aria-hidden="true" />
+        <span>{state || 'En vivo'}</span>
+        <time>{now.toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</time>
+      </div>
+      <div className="osd actions">
+        <button className="icon-btn" onClick={photo} aria-label="Guardar foto" title="Guardar foto">
+          <Icon name="photo" />
         </button>
-        <button className="ghost" onClick={() => box.current?.requestFullscreen?.()}>
-          Pantalla completa
+        <button
+          className="icon-btn"
+          onClick={() => {
+            // iPhone no deja poner en pantalla completa más que el <video> mismo.
+            const screen = box.current?.parentElement
+            const v = box.current?.querySelector('video') as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null
+            if (screen?.requestFullscreen) void screen.requestFullscreen()
+            else v?.webkitEnterFullscreen?.()
+          }}
+          aria-label="Pantalla completa"
+          title="Pantalla completa"
+        >
+          <Icon name="full" />
         </button>
       </div>
-      {children}
+      {error && <p className="error">{error}</p>}
     </section>
   )
 }
@@ -315,7 +365,7 @@ function Pad({ bridge, onError }: { bridge: Bridge; onError: (m: string) => void
     <div className="pad">
       {dir('Arriba', 0, 0.5, 'up')}
       {dir('Izquierda', -0.5, 0, 'left')}
-      <button style={{ gridArea: 'mid' }} className="ghost" onClick={() => void send({ stop: true })}>
+      <button style={{ gridArea: 'mid' }} className="ghost" aria-label="Parar" onClick={() => void send({ stop: true })}>
         ■
       </button>
       {dir('Derecha', 0.5, 0, 'right')}
@@ -343,7 +393,7 @@ function Home({ bridge, onError }: { bridge: Bridge; onError: (m: string) => voi
   return (
     <div className="row home">
       <button disabled={!home} onClick={() => void post({ go: true }, '')}>
-        ⌂ Ir a casa
+        Ir a casa
       </button>
       <button className="ghost" onClick={() => void post({ set: true }, 'Casa guardada: aquí vuelve sola.')}>
         Fijar casa aquí
@@ -364,19 +414,20 @@ function GoLimits({ bridge, onError }: { bridge: Bridge; onError: (m: string) =>
   }
   return (
     <div className="golimits">
-      <span className="muted small">Ir al tope, centrado en el otro eje:</span>
-      <div className="row">
-        <button disabled={busy} onClick={() => go({ side: 'left' })}>⇤ Izq.</button>
-        <button disabled={busy} onClick={() => go({ side: 'up' })}>⤒ Arriba</button>
-        <button disabled={busy} onClick={() => go({ center: true })}>◎ Centro</button>
-        <button disabled={busy} onClick={() => go({ side: 'down' })}>⤓ Abajo</button>
-        <button disabled={busy} onClick={() => go({ side: 'right' })}>Der. ⇥</button>
-        {busy && (
-          <button className="ghost" onClick={() => void api(bridge, '/api/limits/go', { cancel: true })}>
-            Parar
-          </button>
-        )}
+      <h3>Ir al tope</h3>
+      <p className="muted small">Con el otro eje centrado entre sus topes.</p>
+      <div className="cross" role="group" aria-label="Ir al tope">
+        <button style={{ gridArea: 'up' }} disabled={busy} onClick={() => go({ side: 'up' })}>Arriba</button>
+        <button style={{ gridArea: 'left' }} disabled={busy} onClick={() => go({ side: 'left' })}>Izquierda</button>
+        <button style={{ gridArea: 'mid' }} disabled={busy} onClick={() => go({ center: true })}>Centro</button>
+        <button style={{ gridArea: 'right' }} disabled={busy} onClick={() => go({ side: 'right' })}>Derecha</button>
+        <button style={{ gridArea: 'down' }} disabled={busy} onClick={() => go({ side: 'down' })}>Abajo</button>
       </div>
+      {busy && (
+        <button className="ghost" onClick={() => void api(bridge, '/api/limits/go', { cancel: true })}>
+          Parar
+        </button>
+      )}
     </div>
   )
 }
@@ -406,24 +457,23 @@ function Limits({ bridge }: { bridge: Bridge }) {
       (e) => setMsg(e.message),
     )
   const side = (k: keyof LimitsState['limits'], label: string) => (
-    <button className={l.limits[k] != null ? 'primary' : ''} onClick={() => void post({ mark: k }, `Tope ${label} guardado.`)}>
+    <button className={l.limits[k] != null ? 'primary' : ''} onClick={() => void post({ mark: k }, `Tope ${label.toLowerCase()} guardado.`)}>
       {label}
     </button>
   )
   return (
     <div className="limits">
       <p className="muted small">
-        Gira con las flechas hasta el borde que quieres y toca el lado. Resaltados: los que ya tienen tope. La
-        prueba pasa por cada posición guardada y empuja hacia cada tope; mira el video mientras tanto.
+        Gira con las flechas hasta el borde que quieres y toca ese lado. Los resaltados ya tienen tope.
         {l.mode === 'estimada' &&
           ' Esta cámara no dice su posición: se calcula por tiempo y se desvía. Recalibrar la lleva a su esquina de abajo a la izquierda (tarda ~40 s) y desde ahí cuenta de nuevo.'}
         {l.mode === 'estimada' && !l.calibrated && ' Calibra antes de marcar los topes y la casa.'}
       </p>
-      <div className="row">
-        {side('left', 'izquierdo')}
-        {side('right', 'derecho')}
-        {side('up', 'arriba')}
-        {side('down', 'abajo')}
+      <div className="cross" role="group" aria-label="Marcar tope aquí">
+        <span style={{ gridArea: 'up' }}>{side('up', 'Arriba')}</span>
+        <span style={{ gridArea: 'left' }}>{side('left', 'Izquierdo')}</span>
+        <span style={{ gridArea: 'right' }}>{side('right', 'Derecho')}</span>
+        <span style={{ gridArea: 'down' }}>{side('down', 'Abajo')}</span>
       </div>
       <div className="row">
         <button className="ghost" onClick={() => void post({ clear: true }, 'Topes quitados.')}>
@@ -488,7 +538,10 @@ function TestRun({ bridge }: { bridge: Bridge }) {
           Cancelar prueba
         </button>
       ) : (
-        <button onClick={() => void post({})}>Probar posiciones y topes</button>
+        <>
+          <button onClick={() => void post({})}>Probar posiciones y topes</button>
+          <p className="muted small">Pasa por cada posición guardada y empuja hacia cada tope. Mira el video mientras tanto.</p>
+        </>
       )}
       {running && <p className="rec on">● {t?.step || 'Empezando…'}</p>}
       {t && t.steps.length > 0 && (

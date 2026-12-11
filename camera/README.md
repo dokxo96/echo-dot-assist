@@ -125,6 +125,22 @@ tailscale serve --bg 8090
 Te da `https://<tu-mac>.<tu-red>.ts.net`, que solo pueden abrir tus dispositivos de Tailscale. Esa URL https sirve
 también desde la webapp publicada en Vercel.
 
+## Seguimiento automático
+
+La cámara trae su propio seguimiento, pero solo se activa desde la app cam720 y por la nube de Jooan.
+Por eso lo hace el puente: mira el video 4 veces por segundo y, si algo se mueve lejos del centro, gira
+la cámara un poco hacia allá. Después de `returnAfter` segundos sin movimiento vuelve a la posición
+guardada que elijas como casa. Si la mueves a mano, el seguimiento espera 30 s. Si gira al revés,
+marca "Invertir". El ajuste se guarda en `config.json` (`"track"`).
+
+## Topes de giro
+
+La cámara da la vuelta entera. En "Topes de giro", gira con las flechas hasta cada borde y toca el lado
+correspondiente. Las flechas y el seguimiento no pasan de esos topes. Se guardan en `config.json` (`"ptzLimits"`).
+Si la cámara informa su posición (ONVIF GetStatus), se usa esa. Si no, el puente la calcula por el tiempo
+que gira, y la corrige cada vez que va a una posición guardada. Si la mueves desde la app de Jooan, esa
+cuenta se pierde: céntrala, toca "Recalibrar" y marca los topes otra vez.
+
 ## En el mini PC (después)
 
 Lo mismo: copia la carpeta `camera/` con su `config.json`, descarga el go2rtc de Linux
@@ -167,6 +183,8 @@ Todo bajo `/api/` pide `Authorization: Bearer <token>` o `?token=<token>`.
 | POST | `/api/presets/goto` | `{"token":"1"}` | |
 | POST | `/api/presets/remove` | `{"token":"1"}` | |
 | GET/POST | `/api/tour` | `{"on":true,"dwell":20}` | Recorrido entre posiciones |
+| GET/POST | `/api/track` | `{"enabled":true,"home":"<token>","returnAfter":60}` | Seguimiento automático (`invertX`/`invertY` si gira al revés) |
+| GET/POST | `/api/limits` | `{"mark":"left"}` (left/right/up/down), `{"clear":true}`, `{"reset":true}` | Topes de giro |
 | GET/POST | `/api/record` | `{"enabled":true}` | Grabación por movimiento: estado, encender/apagar |
 | GET | `/api/clips` | | Días con clips en la nube, el más reciente primero |
 | GET | `/api/clips/<día>` | | Clips de ese día: `[{name, size, time}]` |

@@ -61,6 +61,7 @@ export function createRecorder(opts, log = console.log) {
     held: false, // en pausa por la prueba de topes: el movimiento de la propia cámara no es un intruso
   }
   const procs = []
+  let lastLogged = ''
   let uploading = false
   let timers = []
 
@@ -76,7 +77,12 @@ export function createRecorder(opts, log = console.log) {
       const i = procs.indexOf(p)
       if (i >= 0) procs.splice(i, 1)
       if (!st.enabled) return
-      if (code) st.error = `${name}: ${err.trim().split('\n').pop() || `salió con ${code}`}`
+      if (code) {
+        st.error = `${name}: ${err.trim().split('\n').pop() || `salió con ${code}`}`
+        // Al log, sin repetir el mismo cada 3 s mientras la cámara no responde.
+        if (st.error !== lastLogged) console.error(`grabación: ${st.error}`)
+        lastLogged = st.error
+      } else lastLogged = ''
       setTimeout(() => st.enabled && start(name), 3000) // la cámara se reinicia o se cae el Wi-Fi: reintentar
     })
     procs.push(p)

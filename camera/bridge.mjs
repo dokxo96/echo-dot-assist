@@ -227,7 +227,7 @@ async function discover() {
       console.log(`ONVIF en el puerto ${port}: ${onvif.state === 'ptz' ? 'movimiento disponible' : 'sin perfil'}`)
       // Al arrancar (o cuando la cámara vuelve), a casa: tras un corte de luz la cámara puede quedar viendo la pared.
       if (onvif.state === 'ptz' && homeToken()) {
-        gotoPreset(homeToken()).then(
+        startHome().then(
           () => console.log('cámara en casa'),
           (e) => console.log(`no pude ir a casa: ${e.message}`),
         )
@@ -250,9 +250,11 @@ function fixHost(addr) {
 
 let stopTimer
 // Devuelve false si un tope no dejó moverse hacia allá.
-async function move(x, y, zoom = 0) {
+// free: sin topes (solo la calibración, que busca el tope físico de la cámara).
+async function move(x, y, zoom = 0, free = false) {
   const clamp = (v) => Math.max(-1, Math.min(1, Number(v) || 0))
-  const v = await limits.before(clamp(x), clamp(y))
+  const want = await limits.before(clamp(x), clamp(y))
+  const v = free ? { x: clamp(x), y: clamp(y) } : want
   if (!v.x && !v.y && !zoom) return false
   await post(
     onvif.ptz,
@@ -261,7 +263,7 @@ async function move(x, y, zoom = 0) {
       (zoom ? `<Zoom x="${clamp(zoom)}" xmlns="http://www.onvif.org/ver10/schema"/>` : '') +
       `</Velocity></ContinuousMove>`,
   )
-  limits.started(v.x, v.y)
+  limits.started(v.x, v.y, free)
   // Si el navegador se cierra con el botón apretado, la cámara no debe girar para siempre.
   clearTimeout(stopTimer)
   stopTimer = setTimeout(() => stop().catch(() => {}), 3000)
@@ -404,6 +406,48 @@ async function goPos(token) {
   const okX = await moveAxisTo('x', x, 30000)
   const okY = await moveAxisTo('y', y, 30000)
   if (!okX || !okY) throw new Error('no pude llegar a casa (¿un tope o un movimiento a mano en medio?)')
+}
+
+// Calibrar: la cámara que no dice su posición se calcula por tiempo y se desvía (sobre todo al empujar contra su
+// tope físico, donde el tiempo sigue contando y la cámara ya no gira). Se lleva a su esquina de abajo a la
+// izquierda, empujando más tiempo del que tarda en llegar, y ahí es 0,0. Tiempos en config.json "calibrate".
+async function calibrate() {
+  if ((await limits.status()).mode === 'camara') throw new Error('tu cámara dice su posición: no hace falta calibrar')
+  if (trip.running || test.running) throw new Error('ya hay un movimiento automático en curso')
+  const pan = Number(cfg.raw.calibrate?.pan) || 40
+  const tilt = Number(cfg.raw.calibrate?.tilt) || 15
+  tourStop()
+  tracker.pause(Math.max(pan, tilt) * 1000 + 60_000)
+  recorder.hold(true)
+  Object.assign(trip, { running: true, cancel: false })
+  console.log(`calibrando: a la esquina de abajo a la izquierda (${Math.max(pan, tilt)} s)`)
+  try {
+    const t0 = Date.now()
+    while (Date.now() - t0 < Math.max(pan, tilt) * 1000) {
+      if (trip.cancel) throw new Error('calibración cancelada')
+      const s = (Date.now() - t0) / 1000
+      await move(s < pan ? -1 : 0, s < tilt ? -1 : 0, 0, true)
+      await sleep(1000)
+    }
+    await stop()
+    const first = limits.calibrate()
+    // La primera vez cambia el origen: una casa guardada como posición del puente ya no vale.
+    if (first && homeToken().startsWith('pos:')) setTrack({ home: '' })
+    console.log(`calibrada${first ? ': marca los topes y la casa de nuevo' : ''}`)
+    return first
+  } finally {
+    await stop().catch(() => {})
+    trip.running = false
+    setTimeout(() => !test.running && recorder.hold(false), 4000)
+  }
+}
+
+// Al arrancar: si la casa es del puente y la cámara ya se calibró, primero se calibra (tras un corte de luz la
+// estimación guardada ya no corresponde) y luego a casa.
+async function startHome() {
+  const st = await limits.status()
+  if (homeToken().startsWith('pos:') && st.mode === 'estimada' && st.calibrated) await calibrate()
+  await gotoPreset(homeToken())
 }
 
 // Prueba: pasa una vez por cada posición guardada y empuja hacia cada tope marcado, para ver con tus ojos
@@ -782,6 +826,11 @@ const server = http.createServer(async (req, res) => {
         if (b.mark) await limits.mark(b.mark)
         else if (b.clear) limits.clear()
         else if (b.reset) limits.reset()
+        else if (b.calibrate) {
+          const first = await calibrate()
+          if (!first && homeToken()) await gotoPreset(homeToken()).catch((e) => console.error(`casa: ${e.message}`))
+          return send(res, 200, { ...(await limits.status()), first })
+        }
       }
       return send(res, 200, await limits.status())
     }

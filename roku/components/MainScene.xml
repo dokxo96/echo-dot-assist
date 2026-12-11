@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8" ?>
+<component name="MainScene" extends="Scene">
+    <script type="text/brightscript" uri="pkg:/components/MainScene.brs" />
+    <children>
+        <Video id="video" width="1920" height="1080" translation="[0,0]" />
+
+        <!-- What is happening while there is no picture: connecting, an error. -->
+        <Group id="status" visible="false">
+            <Rectangle width="1920" height="140" translation="[0,940]" color="0x000000B0" />
+            <Label id="statusText" translation="[80,965]" width="1760" height="90"
+                wrap="true" horizAlign="left" vertAlign="center" color="0xFFFFFFFF">
+                <Font role="font" uri="font:MediumSystemFontFile" size="34" />
+            </Label>
+        </Group>
+
+        <!-- A short line on top: the preset reached, a PTZ failure. -->
+        <Group id="toast" visible="false">
+            <Rectangle id="toastBg" width="900" height="80" translation="[510,60]" color="0x000000C0" />
+            <Label id="toastText" translation="[530,60]" width="860" height="80"
+                horizAlign="center" vertAlign="center" color="0xFFFFFFFF">
+                <Font role="font" uri="font:MediumSystemFontFile" size="32" />
+            </Label>
+        </Group>
+        <Timer id="toastTimer" duration="2.5" repeat="false" />
+        <Timer id="retryTimer" duration="5" repeat="false" />
+        <!-- The bridge stops a move by itself after 3 s; a held arrow asks again. -->
+        <Timer id="holdTimer" duration="1.5" repeat="true" />
+
+        <!-- OK shows what the remote's keys do. -->
+        <Group id="help" visible="false">
+            <Rectangle width="1000" height="560" translation="[460,260]" color="0x101418E8" />
+            <Label translation="[510,290]" width="900" height="500" wrap="true" color="0xFFFFFFFF"
+                text="Flechas: mover la cámara (mantén presionado)&#10;&#10;⏪ / ⏩: posición guardada anterior / siguiente&#10;&#10;↻ (repetir): reconectar el video&#10;&#10;✱ (opciones): configuración&#10;&#10;OK: mostrar u ocultar esta ayuda&#10;&#10;Atrás: salir">
+                <Font role="font" uri="font:MediumSystemFontFile" size="34" />
+            </Label>
+        </Group>
+
+        <!-- Settings: the bridge's address, ports and the stream's name. -->
+        <Group id="settings" visible="false">
+            <Rectangle width="1920" height="1080" color="0x101418F0" />
+            <Label translation="[160,90]" text="Configuración de la cámara" color="0xFFFFFFFF">
+                <Font role="font" uri="font:LargeBoldSystemFontFile" size="52" />
+            </Label>
+            <Label translation="[160,170]" width="1600" wrap="true" color="0xB0B8C0FF"
+                text="El video llega del puente de la cámara (camera/bridge.mjs) que corre en tu Mac o en el mini PC. Pon la IP de esa computadora en tu red (no la de la cámara) y el token que el puente imprime al arrancar (también está en camera/config.json).">
+                <Font role="font" uri="font:SmallSystemFontFile" size="30" />
+            </Label>
+            <LabelList id="settingsList" translation="[160,300]" itemSize="[1600,72]" numRows="8"
+                color="0xE0E6ECFF" focusedColor="0x101418FF" />
+        </Group>
+
+            </children>
+</component>

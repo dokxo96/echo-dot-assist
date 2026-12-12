@@ -26,6 +26,72 @@ Hace:
 - Grabación por movimiento: guarda clips solo cuando algo se mueve, con unos segundos de antes y de después, y los
   sube a Google Drive (o a otra nube) con rclone. La cámara sigue sin internet: quien sube es esta máquina.
 
+## Cómo está armado
+
+```mermaid
+flowchart LR
+  subgraph casa["Casa (red local)"]
+    cam["Cámara Jooan CAM720<br/>192.168.100.9<br/>RTSP 554 + ONVIF"]
+    subgraph mac["Mac (LaunchAgent, caffeinate)"]
+      bridge["bridge.mjs<br/>puerto 8090 + token<br/>PTZ, topes, posiciones,<br/>recorrido, seguimiento"]
+      go2rtc["go2rtc<br/>solo 127.0.0.1"]
+      rec["Grabador<br/>ffmpeg + detección<br/>de movimiento"]
+      cfg[("config.json + .env<br/>topes, posiciones, casa,<br/>predeterminados, contraseña")]
+      dist["webapp/dist<br/>(la app servida por el puente)"]
+    end
+    roku["TV Roku<br/>app de roku/ (HLS)"]
+  end
+  subgraph fuera["Internet"]
+    ts["Tailscale serve<br/>https://mac.red.ts.net"]
+    vercel["Vercel<br/>webapp publicada"]
+    drive[("Google Drive<br/>doorway:Camara/día/hora")]
+  end
+  phone["iPhone / Safari"]
+  browser["Navegador en la Mac<br/>http://localhost:8090"]
+
+  cam -- RTSP video --> go2rtc
+  bridge -- ONVIF mover / parar --> cam
+  bridge <--> go2rtc
+  go2rtc -- RTSP local --> rec
+  rec -- "rclone move (clips MP4)" --> drive
+  bridge -- "rclone (lista, ver, borrar)" --> drive
+  bridge <--> cfg
+  bridge --- dist
+  browser -- "WebRTC / MSE + API" --> bridge
+  phone -- https --> ts -- 8090 --> bridge
+  phone -. "también desde" .-> vercel -. "API vía https de Tailscale" .-> ts
+  roku -- "HLS /api/stream.m3u8" --> bridge
+```
+
+La cámara nunca sale a internet: todo lo que sale (subir clips, abrir desde fuera) pasa por la Mac. Hay un solo
+puente y un solo `config.json`, así que el iPhone y la Mac ven los mismos topes y posiciones (cada panel los vuelve a
+leer cada 4 s). El zoom que tengas puesto es de cada pantalla; el zoom predeterminado vive en el puente.
+
+## Qué hace falta y cómo se usa
+
+```mermaid
+flowchart TD
+  subgraph req["Requisitos"]
+    r1["Cámara RTSP en la red<br/>(ONVIF para moverla)"]
+    r2["Mac o mini PC encendido<br/>Node 18+, go2rtc"]
+    r3["ffmpeg + rclone<br/>(solo para grabar)"]
+    r4["Tailscale en Mac y celular<br/>(solo para fuera de casa)"]
+  end
+  req --> inst["Instalar: config.json + .env,<br/>build de webapp, macos/install.sh"]
+  inst --> token["Abrir la app y pegar el token"]
+  token --> calib["Mover → Topes: Recalibrar<br/>(la lleva a su esquina, cuenta 0,0)"]
+  calib --> tops["Marcar los 4 topes y la casa"]
+  tops --> pos["Posiciones: guardar y ordenar<br/>(el orden es el del recorrido)"]
+  pos --> def["Guardar como predeterminados"]
+  def --> uso{"Uso diario"}
+  uso --> live["Ver en vivo: zoom,<br/>deslizar para girar, flechas"]
+  uso --> tour["Recorrido o seguimiento"]
+  uso --> clips["Grabación por movimiento →<br/>Clips por día/hora, ver o borrar"]
+  uso --> tv["Ver en la TV con Roku"]
+  calib -. "si la moviste con la app de Jooan" .-> calib
+  def -. "tras una 1ª calibración vuelven solos" .-> tops
+```
+
 ## En la Mac (hoy)
 
 Necesitas Node 18 o más nuevo (`brew install node`).

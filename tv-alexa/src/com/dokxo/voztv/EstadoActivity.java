@@ -12,8 +12,8 @@ public final class EstadoActivity extends Activity {
     private TextView texto;
     private final Runnable pintar = new Runnable() {
         @Override public void run() {
-            texto.setText("Voz TV\n\nDi: «Alexa, descubre dispositivos» y luego «Alexa, enciende HBO».\n\n"
-                + VozService.registro());
+            texto.setText("Voz TV\n\nApps: di «Alexa, descubre dispositivos» y luego «Alexa, enciende HBO».\n"
+                + Sala.ayuda() + "\n\n" + VozService.registro());
             reloj.postDelayed(this, 1000);
         }
     };

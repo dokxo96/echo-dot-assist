@@ -21,6 +21,7 @@ public final class VozService extends Service implements Wemo.Oyente {
     private static final ArrayDeque<String> ultimas = new ArrayDeque<String>();
 
     private Wemo wemo;
+    private Sala sala;
     private WifiManager.MulticastLock candado;
 
     static String registro() {
@@ -54,7 +55,10 @@ public final class VozService extends Service implements Wemo.Oyente {
             registro("No pude abrir los puertos: " + e);
             wemo = null;
             stopSelf();
+            return;
         }
+        sala = new Sala(this);
+        sala.iniciar();
     }
 
     @Override public int onStartCommand(Intent i, int flags, int id) {
@@ -62,6 +66,7 @@ public final class VozService extends Service implements Wemo.Oyente {
     }
 
     @Override public void onDestroy() {
+        if (sala != null) sala.detener();
         if (wemo != null) wemo.detener();
         if (candado != null) candado.release();
         super.onDestroy();

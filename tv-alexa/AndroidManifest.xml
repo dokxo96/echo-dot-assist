@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.dokxo.voztv" android:versionCode="1" android:versionName="0.1">
+    package="com.dokxo.voztv" android:versionCode="2" android:versionName="0.2">
     <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="23" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
@@ -10,7 +10,7 @@
     <uses-feature android:name="android.software.leanback" android:required="false" />
     <uses-feature android:name="android.hardware.touchscreen" android:required="false" />
 
-    <application android:label="@string/app" android:allowBackup="false"
+    <application android:label="@string/app" android:allowBackup="false" android:extractNativeLibs="true"
         android:icon="@drawable/icono" android:banner="@drawable/banner">
         <activity android:name=".EstadoActivity" android:theme="@android:style/Theme.Material.NoActionBar">
             <intent-filter>
@@ -19,6 +19,8 @@
                 <category android:name="android.intent.category.LEANBACK_LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity android:name=".NegraActivity" android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
+            android:launchMode="singleInstance" android:excludeFromRecents="true" android:exported="false" />
         <service android:name=".VozService" android:exported="false" />
         <!-- Exportado para poder arrancarlo por ADB sin abrir nada en pantalla. Solo inicia el servicio. -->
         <receiver android:name=".ArranqueReceiver" android:exported="true">

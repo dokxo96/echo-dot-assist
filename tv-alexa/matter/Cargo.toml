@@ -1,0 +1,25 @@
+[package]
+name = "sala"
+version = "0.2.0"
+edition = "2021"
+publish = false
+description = "La TV como dispositivo Matter \"Sala\": encender, apagar y volumen en porcentaje"
+
+[dependencies]
+rs-matter = { git = "https://github.com/project-chip/rs-matter", rev = "a6785099f09055d57bb6185b69c4f67f34b3daf3", features = ["async-io", "groups", "persistent-subscriptions"] }
+async-channel = "2"
+async-io = { version = "2", default-features = false }
+embassy-time = { version = "0.5", features = ["std"] }
+embassy-time-queue-utils = { version = "0.3", features = ["generic-queue-64"] }
+env_logger = { version = "0.11", default-features = false }
+futures-lite = "2"
+log = "0.4"
+rand = { version = "0.10", default-features = false, features = ["std", "std_rng", "sys_rng", "thread_rng"] }
+static_cell = "2"
+
+[profile.release]
+opt-level = "z"
+codegen-units = 1
+lto = "fat"
+strip = true
+panic = "abort"

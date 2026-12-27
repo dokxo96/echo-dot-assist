@@ -4,3 +4,5 @@ config.json
 go2rtc
 go2rtc_*
 recordings/
+android.log*
+.android.pid

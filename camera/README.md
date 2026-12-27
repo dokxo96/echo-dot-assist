@@ -166,6 +166,34 @@ config.json), y ahí cuenta 0,0; desde entonces la estimación no pasa de esa es
 y casa (cambió el origen): márcalos de nuevo. Con la casa guardada en el puente, al arrancar se calibra y luego
 va a casa. Los errores de la grabación (por ejemplo, la cámara sin imagen) también quedan en el log.
 
+## En un teléfono Android viejo (Termux)
+
+En vez de la Mac o el mini PC. Android 7 o más nuevo, sin root. Preparado para un Galaxy J7 Prime (SM-G610M, Android
+8.1), aún sin probar en él.
+
+1. Instala desde F-Droid [Termux](https://f-droid.org/en/packages/com.termux/) y
+   [Termux:Boot](https://f-droid.org/en/packages/com.termux.boot/), los dos de ahí (firmas distintas no se mezclan).
+   La Termux de Play Store pide Android 11. Abre Termux:Boot una vez, para que Android le deje arrancar solo.
+2. En los ajustes de batería del teléfono, deja Termux y Termux:Boot sin restricciones. Quita el PIN: con él,
+   el puente espera a que alguien desbloquee el teléfono tras un corte de luz.
+3. En Termux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/dokxo96/echo-dot-assist/main/camera/android/install.sh -o i.sh
+bash i.sh
+```
+
+Pregunta la IP y la contraseña de la cámara y al final dice dónde abrirlo y el token. Correrlo otra vez actualiza.
+
+```sh
+node ~/echo-dot-assist/camera/android/estado.mjs       # si va bien, procesador y memoria, reinicios
+bash ~/echo-dot-assist/camera/android/run.sh parar     # pararlo
+```
+
+Al principio graba solo en el teléfono (`"record"` sin `"remote"`, 1 GB como mucho), para medir si aguanta el detector
+sin duplicar en Drive lo que sube la Mac; por eso la tarjeta de grabación avisa que falta "remote". Mientras corran dos
+puentes, mueve la cámara desde uno solo: cada uno calcula la posición por su cuenta.
+
 ## En el mini PC (después)
 
 Lo mismo: copia la carpeta `camera/` con su `config.json`, descarga el go2rtc de Linux
